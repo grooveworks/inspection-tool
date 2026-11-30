@@ -26,7 +26,7 @@ a{color:#0062CC;text-decoration:none}a:hover{color:#004A99}
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
 <script>
-const VER = "v2.17.0";
+const VER = "v2.18.0";
 
 const FB = {apiKey:"AIzaSyAvrk3u_b_TChw_FbSpXPOuIxk-_4Afnto",authDomain:"inspection-tool-f7c6e.firebaseapp.com",projectId:"inspection-tool-f7c6e",storageBucket:"inspection-tool-f7c6e.firebasestorage.app",messagingSenderId:"316259821956",appId:"1:316259821956:web:940bb39c64267a2fe015d1"};
 let db = null, useFB = false, inited = false, auth = null;
@@ -161,6 +161,7 @@ const PRESET = [
 ];
 
 const r4 = v => Math.round(v*10000)/10000;
+const MODCOL = m => m.done ? "#188038" : m.mdl ? "#F29900" : "#D93025";   // モデル修正: red = not yet, orange = model remodelled, green = CAM program made
 const uLim = d => r4(d.nominal + d.upper);
 const lLim = d => r4(d.nominal + d.lower);
 const midLim = d => r4(d.nominal + (d.upper + d.lower)/2);
@@ -236,7 +237,14 @@ function normalizeProject(p){
     if (d.inReport === undefined) d.inReport = true;
     if (!Array.isArray(p.meas[d.id])) p.meas[d.id] = emptyRounds(p.rounds);
     while (p.meas[d.id].length < p.rounds) p.meas[d.id].push("");
+    if (d.camChk === true && d.mdlChk === undefined) d.mdlChk = true;   // v2.16.0–v2.17.0: camChk was the モデル修正 check (only set from that list)
+    delete d.camChk;
   });
+  // v2.18.0: two checks (モデル / CAM). 0U9W-46365-A3's distance checks were entered in the モデル修正 list (agreed 2026/11/30) → move them to モデル once
+  if (p.drawingNo === "0U9W-46365-A3" && !p.mig218 && p.nc && Array.isArray(p.nc.dists)){
+    p.nc.dists.forEach(x => { if (x.chk === true){ x.mchk = true; x.chk = false; } });
+    p.mig218 = true;
+  }
   return p;
 }
 function newProject(opts){
@@ -329,10 +337,11 @@ function ncFromJSON(nc){
   })).map((x, i) => { const f = nc.features[i];   // chks: values done in CAM, as "field|value text" (an array: safe as stored data)
     x.chks = Array.isArray(f.chks) ? [...new Set(f.chks.filter(k => typeof k === "string" && k))]
            : f.chk === true ? ncValues(x).map(([k, t]) => k + "|" + t) : [];   // before v2.14.0 one check meant the whole feature was done
+    x.mchks = Array.isArray(f.mchks) ? [...new Set(f.mchks.filter(k => typeof k === "string" && k))] : [];   // モデル修正 done (v2.18.0), same "field|value text" keys
     return x; });
   const dists = (Array.isArray(nc.dists) ? nc.dists : []).map(d => {
     if (d.nominal == null || d.upper == null || d.lower == null) throw new Error("距離データの形式が不正です (nominal, upper, lower が必要)");
-    return { nominal:parseFloat(d.nominal), upper:parseFloat(d.upper), lower:parseFloat(d.lower), qty: parseInt(d.qty,10) > 1 ? parseInt(d.qty,10) : 1, view:str(d.view), note:str(d.note), chk:d.chk === true, locs:locsOf(d.locs) , ...(d.f ? { f:String(d.f) } : {}), ...(d.kind === "軸" ? { kind:"軸" } : {}) };   // kind "軸" = a shaft diameter (one-sided general tolerance etc.) kept with the distances; f = name of the feature (hole / shape) this distance belongs to
+    return { nominal:parseFloat(d.nominal), upper:parseFloat(d.upper), lower:parseFloat(d.lower), qty: parseInt(d.qty,10) > 1 ? parseInt(d.qty,10) : 1, view:str(d.view), note:str(d.note), chk:d.chk === true, mchk:d.mchk === true, locs:locsOf(d.locs) , ...(d.f ? { f:String(d.f) } : {}), ...(d.kind === "軸" ? { kind:"軸" } : {}) };   // kind "軸" = a shaft diameter (one-sided general tolerance etc.) kept with the distances; f = name of the feature (hole / shape) this distance belongs to
   });
   if (!features.length && !dists.length) throw new Error("ncデータ(features / dists)がありません");
   return { features, dists };
@@ -351,10 +360,12 @@ function ncValues(f){
 function carryChecks(old, next){
   if (!old) return next;
   next.features.forEach(f => { const o = old.features.find(x => x.name === f.name); if (!o) return;
-    ncValues(f).forEach(([k, t]) => { const key = k + "|" + t; if (o.chks.includes(key) && !f.chks.includes(key)) f.chks.push(key); }); });
-  const used = new Set();
-  next.dists.forEach(d => { const o = old.dists.find(x => !used.has(x) && x.chk && (x.kind || "") === (d.kind || "") && x.nominal === d.nominal && x.upper === d.upper && x.lower === d.lower && (x.f || "") === (d.f || "") && (x.note || "") === (d.note || ""));
-    if (o){ d.chk = true; used.add(o); } });
+    ncValues(f).forEach(([k, t]) => { const key = k + "|" + t;
+      if (o.chks.includes(key) && !f.chks.includes(key)) f.chks.push(key);
+      if ((o.mchks || []).includes(key) && !(f.mchks = f.mchks || []).includes(key)) f.mchks.push(key); }); });
+  ["chk", "mchk"].forEach(c => { const used = new Set();
+    next.dists.forEach(d => { const o = old.dists.find(x => !used.has(x) && x[c] && (x.kind || "") === (d.kind || "") && x.nominal === d.nominal && x.upper === d.upper && x.lower === d.lower && (x.f || "") === (d.f || "") && (x.note || "") === (d.note || ""));
+      if (o){ d[c] = true; used.add(o); } }); });
   return next;
 }
 // target (middle) value of a tolerance written as text: "φ24 R7 −0.020/−0.041", "C1.5 +0.8/0（普通）", "8±0.2", "φ47 P7" → "φ23.9695" … ; none → ""
@@ -1329,7 +1340,7 @@ function renderDrawing(body, mode){
       const hit = (a, c) => a[0] < c[0] + c[2] && c[0] < a[0] + a[2] && a[1] < c[1] + c[3] && c[1] < a[1] + a[3];
       const order = rows.map((r, ri) => ri).filter(ri => rows[ri].mk).sort((a, b) => (b === DRW.sel) - (a === DRW.sel));   // the picked one gets the best spot
       order.forEach(ri => { const r = rows[ri], on = ri === DRW.sel; r.locs.filter(b => b.p === pno).forEach(b => {
-        const x = b.x * cv.w, y = b.y * cv.h, w = b.w * cv.w, hh = b.h * cv.h, col = r.mk.done ? "#188038" : "#D93025", S = 24;
+        const x = b.x * cv.w, y = b.y * cv.h, w = b.w * cv.w, hh = b.h * cv.h, col = MODCOL(r.mk), S = 24;
         const dv = r.mk.dlt, dt = on ? "（" + (dv > 0 ? "+" : dv < 0 ? "−" : "±") + Math.abs(dv) + "）" : "";   // how much to move from the drawing value (no mental arithmetic in CAD)
         const mt = on ? (r.mk.pre || "") + r.mk.mid : "", W = on ? S + 10 + mt.length * 9 + (dt.length - 2) * 8 + 22 : S;   // the picked one: number + middle value + change (read on the drawing itself); the rest: number only
         page.appendChild(h("div", { class:"mod-box", style:"position:absolute;pointer-events:none;border:2px solid " + col + ";border-radius:3px;left:" + (x - 3) + "px;top:" + (y - 3) + "px;width:" + (w + 6) + "px;height:" + (hh + 6) + "px;box-sizing:border-box" }));
@@ -1358,13 +1369,41 @@ function renderDrawing(body, mode){
 }
 
 /* ── CAM list (by feature) — left of the drawing in the CAM tab ── */
-// model changes before CAM: one-sided / asymmetric distances and shaft diameters get remodelled to the middle of the tolerance
+// tolerance written as text, with an optional leading label: "溝幅 2.7 +0.25/0", "φ32 M7 (0/−0.025)", "φ104 0/−0.2（B-B）" → {pre, n, cls, u, l}; none / reference "(3.5)" → null
+function tolOf(t){
+  const s = String(t).replace(/−/g, "-").replace(/^[^\dφΦRC(（]*/, "");
+  const m = s.match(/^(?:\d+\s*[x×]\s*)?([φΦRC]?)\s*(\d+(?:\.\d+)?)\s*([A-Za-z]{1,2}\d{1,2})?\s*(?:（[^）]*）|\([^)]*\))?\s*(?:±\s*(\d+(?:\.\d+)?)|([+-]?\d+(?:\.\d+)?)\s*\/\s*([+-]?\d+(?:\.\d+)?))?/);
+  if (!m) return null;
+  const n = parseFloat(m[2]); let u = null, l = null;
+  if (m[4] != null){ u = parseFloat(m[4]); l = -u; }
+  else if (m[5] != null){ u = parseFloat(m[5]); l = parseFloat(m[6]); }
+  else if (m[3]){ const f = lookupFit(m[3], n); if (f){ u = f[0]; l = f[1]; } }
+  if (u == null || !isFinite(u) || !isFinite(l)) return null;
+  return { pre:m[1] === "Φ" ? "φ" : m[1], n, cls:m[3] || "", u, l };
+}
+
+// model changes before CAM: every one-sided / asymmetric diameter (hole or shaft) and distance gets remodelled to the middle of the tolerance.
+// Picked from everything in the job (CAM distances, every measured dimension, the diameter/depth values in the feature cards), so nothing depends on where the extraction put it.
 function modItems(P, nc){
   const out = [], off = x => Math.abs((x.upper || 0) + (x.lower || 0)) > 1e-9;
-  (nc ? nc.dists : []).filter(off).forEach(x => out.push({ kind:x.kind === "軸" ? "軸" : "距離", o:x, name:(x.kind === "軸" ? "φ" : "") + x.nominal, pre:x.kind === "軸" ? "φ" : "", gen:/^普通/.test(x.note || ""), nominal:x.nominal, upper:x.upper, lower:x.lower, view:x.view || "", note:x.note || "", locs:x.locs || [],
-    get done(){ return x.chk === true; }, set done(b){ x.chk = b; } }));
-  P.dims.filter(x => x.type === "軸" && off(x)).forEach(x => out.push({ kind:"軸", o:x, name:(x.name || "φ" + x.nominal) + (x.tClass ? " " + x.tClass : ""), pre:"φ", nominal:x.nominal, upper:x.upper, lower:x.lower, view:"", note:"", locs:x.locs || [],
-    get done(){ return x.camChk === true; }, set done(b){ x.camChk = b; } }));
+  const same = (a, b) => (a.pre || "") === (b.pre || "") && Math.abs(a.nominal - b.nominal) < 1e-9 && Math.abs(a.upper - b.upper) < 1e-9 && Math.abs(a.lower - b.lower) < 1e-9;
+  const near = (A, B) => A.some(a => B.some(b => a.p === b.p && a.x < b.x + b.w + .003 && b.x < a.x + a.w + .003 && a.y < b.y + b.h + .003 && b.y < a.y + a.h + .003));
+  (nc ? nc.dists : []).filter(off).forEach(x => out.push({ src:"dist", kind:x.kind === "軸" ? "軸" : "距離", o:x, name:(x.kind === "軸" ? "φ" : "") + x.nominal, pre:x.kind === "軸" ? "φ" : "", gen:/^普通/.test(x.note || ""), nominal:x.nominal, upper:x.upper, lower:x.lower, view:x.view || "", note:x.note || "", locs:x.locs || [],
+    get done(){ return x.chk === true; }, set done(b){ x.chk = b; }, get mdl(){ return x.mchk === true; }, set mdl(b){ x.mchk = b; } }));
+  // measured dimensions of every type (穴・軸・距離); a measured distance that is the same as a CAM distance (same value, same place) is shown once
+  P.dims.filter(off).forEach(x => { const ty = x.type || "穴", pre = ty === "距離" ? "" : "φ";
+    const m = { src:"dim", kind:ty, o:x, name:(x.name || pre + x.nominal) + (x.tClass ? " " + x.tClass : ""), pre, gen:!!x.gen, nominal:x.nominal, upper:x.upper, lower:x.lower, view:"", note:"", locs:x.locs || [],
+      get done(){ return x.camDone === true; }, set done(b){ x.camDone = b; }, get mdl(){ return x.mdlChk === true; }, set mdl(b){ x.mdlChk = b; } };
+    if (!out.some(o => o.src === "dist" && same(o, m) && (!o.locs.length || !m.locs.length || near(o.locs, m.locs)))) out.push(m); });
+  // values that exist only inside a feature card (diameter / depth with a one-sided tolerance) — the check is the card's check of that value
+  (nc ? nc.features : []).forEach(f => ["dia", "depth"].forEach(k => (f[k] || []).forEach((t, i) => {
+    const v = tolOf(t);
+    if (!v || v.pre === "R" || v.pre === "C" || Math.abs(v.u + v.l) < 1e-9) return;
+    const m = { src:"feat", kind:v.pre ? "径" : "距離", o:f, name:v.pre + v.n + (v.cls ? " " + v.cls : ""), pre:v.pre, gen:/（普通）/.test(t), nominal:v.n, upper:v.u, lower:v.l, view:f.view || "", note:f.name || "",
+      locs:(f.locs || []).filter(b => b.v === k + ":" + i).length ? (f.locs || []).filter(b => b.v === k + ":" + i) : (f.locs || []).filter(b => !b.v),
+      get done(){ return (f.chks || []).includes(k + "|" + t); }, set done(b){ f.chks = (f.chks || []).filter(c => c !== k + "|" + t); if (b) f.chks.push(k + "|" + t); },
+      get mdl(){ return (f.mchks || []).includes(k + "|" + t); }, set mdl(b){ f.mchks = (f.mchks || []).filter(c => c !== k + "|" + t); if (b) f.mchks.push(k + "|" + t); } };
+    if (!out.some(o => same(o, m))) out.push(m); })));
   const k = m => { const b = m.locs[0]; return b ? [b.p, Math.round(b.y * 20), b.x] : [1e9, 0, 0]; };   // drawing order: page, then top to bottom, left to right
   out.sort((a, b) => { const A = k(a), B = k(b); return A[0] - B[0] || A[1] - B[1] || A[2] - B[2]; });
   out.forEach((m, i) => { m.no = i + 1; m.mid = r4(m.nominal + (m.upper + m.lower) / 2); m.dlt = r4((m.upper + m.lower) / 2); });
@@ -1410,9 +1449,8 @@ function camList(list, setRows, rowEls, select, redraw){
   if (mods.length){
     const seg = (key, label) => h("button", { class:"cam-seg", style:"flex:1;height:36px;border:none;border-radius:9px;font-size:13px;font-weight:700;" + (view === key ? "background:#FFF;color:#0062CC;box-shadow:0 1px 3px rgba(0,0,0,.15)" : "background:transparent;color:#5F6368"),
       text:label, onclick: () => { if (view === key) return; CAMVIEW = key; DRW.sel = null; renderProject(); } });
-    const nd = mods.filter(m => m.done).length;
     box.appendChild(h("div", { style:"display:flex;gap:4px;padding:3px;background:#F1F3F4;border-radius:12px;margin-bottom:8px" }, [
-      seg("mod", "モデル修正 " + nd + "/" + mods.length), nc ? seg("feat", "形状ごと") : null ]));
+      seg("mod", modCount(mods)), nc ? seg("feat", "形状ごと") : null ]));
   }
   if (view === "mod"){ modList(list, mods, setRows, rowEls, select, redraw); return; }
   if (!nc){
@@ -1486,19 +1524,24 @@ function camList(list, setRows, rowEls, select, redraw){
 }
 
 // model-change list: number (same number on the drawing), kind, drawing value → middle value (change), done
+function modCount(mods){ return "モデル修正 モデル " + mods.filter(m => m.mdl).length + "/" + mods.length + "・CAM " + mods.filter(m => m.done).length + "/" + mods.length; }
 function modList(list, mods, setRows, rowEls, select, redraw){
   const items = mods.map(m => ({ locs:m.locs, mk:m }));
   setRows(items);
-  list.appendChild(h("div", { style:"padding:2px 12px 8px;font-size:12px;color:#5F6368;line-height:1.5", text:"片側・非対称公差の距離と軸を、CADで中央値に直す一覧。番号は図面の番号と同じ（図面の番号を押しても選べる）" }));
+  list.appendChild(h("div", { style:"padding:2px 12px 6px;font-size:12px;color:#5F6368;line-height:1.5", text:"片側・非対称公差の径（穴・軸）と距離を、CADで中央値に直す一覧。測定の寸法・CAMデータの全部から拾う。番号は図面の番号と同じ（図面の番号を押しても選べる）" }));
+  const dot = (c, t) => h("span", { style:"display:flex;align-items:center;gap:4px" }, [h("span", { style:"display:inline-block;width:12px;height:12px;border-radius:50%;background:" + c }), h("span", { text:t })]);
+  list.appendChild(h("div", { class:"mod-legend", style:"display:flex;flex-wrap:wrap;gap:12px;padding:0 12px 8px;font-size:12px;color:#5F6368" }, [dot("#D93025", "未"), dot("#F29900", "モデル修正済み"), dot("#188038", "CAM作成済み")]));
+  list.appendChild(h("div", { class:"mod-head", style:"display:flex;gap:10px;align-items:center;padding:4px 12px;font-size:11px;font-weight:700;color:#5F6368;border-top:1px solid #DADCE0;border-bottom:1px solid #DADCE0" }, [
+    h("span", { style:"width:34px;text-align:center", text:"モデル" }), h("span", { style:"width:34px;text-align:center", text:"CAM" }), h("span", { text:"番号・寸法 → 中央値（動かす量）" }) ]));
   const fmt = v => (v > 0 ? "+" : v < 0 ? "−" : "±") + Math.abs(v);
   mods.forEach((m, i) => {
     const no = h("span", { class:"mod-no", style:"flex-shrink:0;width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:800;color:#FFF", text:String(m.no) });
-    const paint = () => { no.style.background = m.done ? "#188038" : "#D93025"; el.style.opacity = m.done ? ".55" : ""; };
-    const cb = h("input", { type:"checkbox", class:"mod-chk", checked:m.done, style:"width:22px;height:22px;flex-shrink:0;margin:0",
-      onclick: e => e.stopPropagation(), onchange: e => { m.done = e.target.checked; save(); paint(); upd(); redraw(); } });
+    const paint = () => { no.style.background = MODCOL(m); el.style.opacity = m.done ? ".55" : ""; };
+    const box = (cls, get, set) => h("span", { style:"width:34px;display:flex;justify-content:center;flex-shrink:0" }, [ h("input", { type:"checkbox", class:cls, checked:get(), style:"width:22px;height:22px;margin:0",
+      onclick: e => e.stopPropagation(), onchange: e => { set(e.target.checked); save(); paint(); upd(); redraw(); } }) ]);
     const el = h("div", { class:"mod-row", style:"display:flex;gap:10px;align-items:center;padding:9px 12px;border-bottom:1px solid #E8EAED;" + (m.locs.length ? "cursor:pointer" : ""),
       onclick: e => { if (!m.locs.length || e.target.closest("input")) return; select(i); } }, [
-      cb, no,
+      box("mod-mdl", () => m.mdl, b => { m.mdl = b; }), box("mod-chk", () => m.done, b => { m.done = b; }), no,
       h("div", { style:"min-width:0;flex:1" }, [
         h("div", { style:"display:flex;gap:8px;align-items:baseline;flex-wrap:wrap" }, [
           h("span", { style:"font-size:11px;font-weight:700;padding:1px 6px;border-radius:6px;background:#F1F3F4;color:#5F6368", text:m.kind }),
@@ -1516,7 +1559,7 @@ function modList(list, mods, setRows, rowEls, select, redraw){
     if (DRW.sel === i) el.__mark(true);
     rowEls[i] = el; list.appendChild(el);
   });
-  const upd = () => { const b = list.parentElement && list.parentElement.querySelector(".cam-seg"); if (b) b.textContent = "モデル修正 " + mods.filter(m => m.done).length + "/" + mods.length; };
+  const upd = () => { const b = list.parentElement && list.parentElement.querySelector(".cam-seg"); if (b) b.textContent = modCount(mods); };
 }
 
 function renderReport(body){
