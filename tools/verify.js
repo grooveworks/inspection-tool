@@ -63,6 +63,7 @@ function pyDiff(a, b) {
 
 // v2.16.0: the CAM tab opens on "モデル修正"; the older tests look at the feature cards ("形状ごと")
 async function feat(pg){ const s = await pg.$('.cam-seg:has-text("形状ごと")'); if (s){ await s.click(); await pg.waitForTimeout(300); } }
+async function modv(pg){ const s = await pg.$('.cam-seg:has-text("モデル修正")'); if (s){ await s.click(); await pg.waitForTimeout(300); } }
 async function camTab(pg){ await pg.click('button:text-matches("^CAM")'); await pg.waitForTimeout(150); await feat(pg); }
 
 async function importTests(browser, html, errs) {
@@ -84,9 +85,12 @@ async function importTests(browser, html, errs) {
   ok('M0 図面のない案件は測定タブに「図面」ボタンを出さない', !(await pg.$('.meas-drw-btn')));
   // NCチェック欄
   await camTab(pg); await pg.waitForTimeout(300);
-  const boxes = await pg.$$('.cam-chk'); if (boxes[0]) { await boxes[0].check(); await pg.waitForTimeout(700); }
-  const chk = await pg.evaluate(() => JSON.parse(localStorage.getItem('_projects'))[0].nc.features[0].chks);
-  ok('2 CAMのチェック欄が値ごとに保存される（1つ目の値 φ50 だけ済み）', JSON.stringify(chk) === JSON.stringify(['dia|φ50 -0.067/-0.083']), JSON.stringify(chk));
+  const noCard = (await pg.$$('.cam-chk')).length === 0 && (await pg.$$('.cam-row')).length > 0;
+  await modv(pg);
+  const boxes = await pg.$$('.cam-ichk'); if (boxes[0]) { await boxes[0].check(); await pg.waitForTimeout(700); }
+  const chk = await pg.evaluate(() => JSON.parse(localStorage.getItem('_projects'))[0].nc.features.flatMap(f => f.chks || []));
+  ok('2 CAMのチェックはモデル修正の「CAMで確認」で値ごとに保存（1つ押して1件）、形状ごとのカードにチェック欄はない', boxes.length > 0 && chk.length === 1 && noCard, JSON.stringify([boxes.length, chk, noCard]));
+  await feat(pg);
   const camTx = await pg.evaluate(() => document.body.innerText);
   const tabs = await pg.$$eval('button', b => b.map(x => x.textContent.trim()).filter(t => /^(測定|図面)$|^(CAM|成績書|NC)( |\(|$)/.test(t)));
   ok('T1 タブは「測定｜CAM｜成績書」の3つ（図面タブ・NCタブなし）', tabs.length === 3 && /^測定/.test(tabs[0]) && /^CAM/.test(tabs[1]) && /^成績書/.test(tabs[2]), JSON.stringify(tabs));
@@ -487,9 +491,11 @@ async function genDrawTests(browser, html, errs) {
   ok('K2 取込後はCAMタブが開き、形状のカード1枚＋所属先のない距離のカード1枚', cards.length === 2 && /^小端 二股（溝）/.test(cards[0]) && /2\.3/.test(cards[1]) && !/2\.3/.test(cards[0]), JSON.stringify(cards));
   ok('K3 形状のカードに全公差（径・深さ・面取り・R・位置度・粗さ・距離・注記・個数・図）', ['径', 'φ10.1 +0.1/0', '深さ', '12', '面取り・R', 'C1 +0.8/0', 'R0.5 0/−0.4', '位置度 φ0.1', 'Ra1.6', '距離', '溝幅 20 +0.06/+0.04', '両側', '×2', '正面図'].every(t => cards[0].includes(t)), cards[0]);
   ok('K4 面取り・R の普通公差の値に「普通」の印（2つ）', (await pg.$eval('.cam-row', e => e.querySelectorAll('.gen-badge').length)) === 2);
-  await (await pg.$$('.cam-row >> nth=1 >> .cam-chk'))[0].check(); await pg.waitForTimeout(700);
+  await modv(pg);
+  await (await pg.$$('.mod-row:has-text("2.3") >> .mod-chk'))[0].check(); await pg.waitForTimeout(700);
   p = await pg.evaluate(() => JSON.parse(localStorage.getItem('_projects')).find(p => p.drawingNo === 'CC-1'));
-  ok('K5 距離だけのカードのチェック欄は距離に保存（形状の値は済みにならない）', p.nc.dists[1].chk === true && p.nc.features[0].chks.length === 0, JSON.stringify([p.nc.features[0].chks, p.nc.dists[1].chk]));
+  ok('K5 所属先のない距離（2.3）のCAMチェックは距離に保存（形状の値は済みにならない）', p.nc.dists[1].chk === true && p.nc.features[0].chks.length === 0, JSON.stringify([p.nc.features[0].chks, p.nc.dists[1].chk]));
+  await feat(pg);
   await pg.click('.cam-row >> nth=0'); await pg.waitForTimeout(300);
   ok('K6 図面が未紐づけでもカードは選べ、位置なしの表示は出ない（形状＋所属距離の位置を合わせて持つ）', (await pg.$$eval('.cam-row', e => e.filter(x => x.style.background).length)) === 1 && !(await pg.$('.cam-row:has-text("位置なし")')) && (await pg.evaluate(() => /「図面を選ぶ」/.test(document.body.innerText))));
   await pg.close();
@@ -554,38 +560,40 @@ async function camCheckTests(browser, html, errs) {
   const base = { partName:'CHK', drawingNo:'CK-1', nc:{ features:[F, { name:'穴B', dia:['φ5 +0.1/0'] }], dists:[{ nominal:20, upper:0.06, lower:0.04, f:'ボア', note:'溝幅', locs:[{ p:1, x:0.5, y:0.5, w:0.03, h:0.02 }] }, { nominal:3, upper:0, lower:-0.1 }] } };
   const imp = async j => { if (await pg.$('text=←')) { await pg.click('text=←'); await pg.waitForTimeout(300); } await pg.click('text=JSONから取込'); await pg.fill('textarea', JSON.stringify(j)); await pg.click('button:text-is("取込")'); await pg.waitForTimeout(800); await feat(pg); };
   const proj = () => pg.evaluate(() => JSON.parse(localStorage.getItem('_projects')).find(p => p.drawingNo === 'CK-1'));
-  const progs = () => pg.$$eval('.cam-prog', e => e.map(x => x.textContent));
+  const cnt = () => pg.$eval('.cam-cnt', e => e.textContent).catch(() => null);
+  const lower = () => pg.$$eval('.cam-item', e => e.map(x => x.innerText.replace(/\s+/g, ' ').trim()));
   await imp(base);
-  const card0 = '.cam-row >> nth=0';
-  const n0 = (await pg.$$(card0 + ' >> .cam-chk')).length;
-  ok('W1 値ごとにチェック欄（径3・深さ2・ねじ・面取り2・位置度・粗さ・形状に入った距離 = 11）、形状名の横に「済み 0/11」', n0 === 11 && (await progs())[0] === '済み 0/11', n0 + ' ' + JSON.stringify(await progs()));
-  ok('W2 値が1つだけのカード（穴B・距離 3）には済み数を出さない', (await progs()).length === 1, JSON.stringify(await progs()));
-  const bx = await pg.$$(card0 + ' >> .cam-chk');
-  await pg.click('.cam-val:has-text("φ24 R7")'); await pg.waitForTimeout(300);
+  ok('W2 形状ごとのカードはチェック欄・済み数なし（見るだけ、v2.19.0）', (await pg.$$('.cam-chk')).length === 0 && (await pg.$$('.cam-prog')).length === 0 && (await pg.$$('.cam-row')).length === 3, String((await pg.$$('.cam-row')).length));
+  await modv(pg);
+  const lw = await lower(), up = await pg.$$eval('.mod-row', e => e.map(x => x.innerText.replace(/\s+/g, ' ').trim()));
+  ok('W1 モデル修正の下に「CAMで確認」：モデル修正に出ない値（6xC0.3・深さ 8±0.2・12・ねじ・面取り2・位置度・粗さ・注記 = 9）にCAMのチェック、見出しに「済み 0/9」。片側の値（φ24 R7・φ47 P7・φ5・距離 20・3）は上の段',
+    lw.length === 9 && (await pg.$$('.cam-ichk')).length === 9 && await cnt() === '済み 0/9' && up.length === 5 && ['6xC0.3±0.2', '8±0.2', 'M10×1.25', 'C1.5', 'R4（TRUE）', '⊕φ0.1 A B', 'Rz12.5', '注記'].every(t => lw.some(x => x.includes(t))), JSON.stringify([lw, up, await cnt()]));
+  await pg.click('.mod-row:has-text("φ24 R7")'); await pg.waitForTimeout(300);
   const sel0 = await pg.evaluate(() => DRW.sel);
-  await bx[0].check(); await bx[3].check(); await bx[10].check(); await pg.waitForTimeout(700);
+  await (await pg.$$('.mod-row:has-text("φ24 R7") >> .mod-chk'))[0].check(); await (await pg.$$('.cam-item:has-text("8±0.2") >> .cam-ichk'))[0].check(); await (await pg.$$('.mod-row:has-text("20 ") >> .mod-chk'))[0].check(); await pg.waitForTimeout(700);
   let p = await proj();
-  ok('W3 チェックは値ごとに保存（φ24 R7・深さ 8・距離 20）、形状名の横は「済み 3/11」', JSON.stringify(p.nc.features[0].chks) === JSON.stringify(['dia|φ24 R7 −0.020/−0.041', 'depth|8±0.2']) && p.nc.dists[0].chk === true && (await progs())[0] === '済み 3/11', JSON.stringify([p.nc.features[0].chks, p.nc.dists[0].chk, await progs()]));
+  ok('W3 チェックは値ごとに保存（φ24 R7・深さ 8・距離 20）、「CAMで確認」は「済み 1/9」', JSON.stringify(p.nc.features[0].chks) === JSON.stringify(['dia|φ24 R7 −0.020/−0.041', 'depth|8±0.2']) && p.nc.dists[0].chk === true && await cnt() === '済み 1/9', JSON.stringify([p.nc.features[0].chks, p.nc.dists[0].chk, await cnt()]));
   ok('W4 チェック欄を押しても選んでいる値（赤枠）は変わらない', await pg.evaluate(() => DRW.sel) === sel0 && sel0 != null);
-  for (const b of await pg.$$(card0 + ' >> .cam-chk')) await b.check();
+  for (const b of await pg.$$('.cam-ichk')) await b.check();
   await pg.waitForTimeout(500);
-  const pr = (await progs())[0], col = await pg.$eval('.cam-prog', e => getComputedStyle(e).color);
-  ok('W5 全部チェックすると「✓ 済み 11/11」（緑）', pr === '✓ 済み 11/11' && col === 'rgb(19, 115, 51)', pr + ' ' + col);
+  const pr = await cnt(), col = await pg.$eval('.cam-cnt', e => getComputedStyle(e).color);
+  ok('W5 全部チェックすると「✓ 済み 9/9」（緑）', pr === '✓ 済み 9/9' && col === 'rgb(19, 115, 51)', pr + ' ' + col);
   // re-import: unchanged values keep their check, a changed value loses it
   const j2 = JSON.parse(JSON.stringify(base)); j2.nc.features[0].chamfer[0] = 'C1.5 +0.5/0（普通）'; j2.nc.dists[0].upper = 0.07;
-  await imp(j2); p = await proj();
-  ok('W6 同じ図番に貼り直してもチェックは残り、書き方の変わった値（C1.5 の公差・距離 20 の上限）だけ外れる', p.nc.features[0].chks.length === 9 && !p.nc.features[0].chks.includes('chamfer|C1.5 +0.5/0（普通）') && p.nc.dists[0].chk !== true && (await progs())[0] === '済み 9/11', JSON.stringify(await progs()));
+  await imp(j2); await modv(pg); p = await proj();
+  ok('W6 同じ図番に貼り直してもチェックは残り、書き方の変わった値（C1.5 の公差・距離 20 の上限）だけ外れる', p.nc.features[0].chks.length === 9 && !p.nc.features[0].chks.includes('chamfer|C1.5 +0.5/0（普通）') && p.nc.dists[0].chk !== true && await cnt() === '済み 8/9', JSON.stringify([p.nc.features[0].chks, await cnt()]));
   await pg.click('button:text-is("CAMデータ取込")'); await pg.fill('textarea', JSON.stringify({ nc:base.nc })); await pg.click('button:text-is("取込")'); await pg.waitForTimeout(700);
   p = await proj();
-  ok('W7 CAMタブの「CAMデータ取込」で置き換えてもチェックは残る', p.nc.features[0].chks.length === 9 && (await progs())[0] === '済み 9/11', JSON.stringify(await progs()));
+  ok('W7 CAMタブの「CAMデータ取込」で置き換えてもチェックは残る', p.nc.features[0].chks.length === 9 && await cnt() === '済み 8/9', JSON.stringify(await cnt()));
+  await feat(pg);
   const mids = await pg.$$eval('.cam-mid', e => e.map(x => x.textContent));
   const want = ['中央 φ23.9695', '中央 φ46.9705', '中央 C0.3', '中央 8', '中央 C1.9', '中央 R3.6', '中央 20.05', '中央 φ5.05', '中央 2.95'];
   ok('W8 中央値（数値公差・公差域クラスのJIS計算・±・個数付き・括弧の注記つき・距離）。ねじ・位置度・粗さ・公差のない深さには出さない', JSON.stringify(mids) === JSON.stringify(want), JSON.stringify(mids));
   // data saved by v2.13.0 or older: one check per feature → all of its values done
   await pg.evaluate(() => { const a = JSON.parse(localStorage.getItem('_projects')); const q = a.find(p => p.drawingNo === 'CK-1'); q.nc.features.forEach(f => { delete f.chks; }); q.nc.features[1].chk = true; localStorage.setItem('_projects', JSON.stringify(a)); });
-  await pg.goto('file://' + path.resolve(html)); await pg.waitForTimeout(400); await pg.click('text=CHK'); await pg.waitForTimeout(500); await camTab(pg); await pg.waitForTimeout(400);
-  const c1b = await pg.$$eval('.cam-row', e => [...e[1].querySelectorAll('.cam-chk')].map(x => x.checked));
-  ok('W9 v2.13.0 までの形状ごとのチェックは、その形状の値が全部済みとして引き継ぐ', c1b.length === 1 && c1b[0] === true, JSON.stringify(c1b));
+  await pg.goto('file://' + path.resolve(html)); await pg.waitForTimeout(400); await pg.click('text=CHK'); await pg.waitForTimeout(500); await pg.click('button:text-matches("^CAM")'); await pg.waitForTimeout(300); await modv(pg);
+  const c1b = await pg.$$eval('.mod-row', e => e.filter(x => /φ5 /.test(x.innerText)).map(x => x.querySelector('.mod-chk').checked));
+  ok('W9 v2.13.0 までの形状ごとのチェックは、その形状の値が全部済みとして引き継ぐ（穴B の φ5 は CAM済み）', c1b.length === 1 && c1b[0] === true, JSON.stringify(c1b));
   await pg.close();
   return R;
 }
@@ -660,8 +668,8 @@ async function modTests(browser, html, errs) {
   const op = await pg.$('button:text-is("図面を開く")'); if (op) await op.click(); await pg.waitForSelector('canvas', { timeout:10000 }).catch(() => {}); await pg.waitForTimeout(800);
   const rows = await pg.$$eval('.mod-row', e => e.map(x => x.innerText.replace(/\s+/g, ' ').trim()));
   const seg = await pg.$$eval('.cam-seg', e => e.map(x => x.textContent + (x.style.background.includes('255') ? '*' : '')));
-  ok('Y1 CAMタブは「モデル修正」から開き、片側・非対称の距離と径（穴も軸も。±は出さない、形状の値と同じものは1つ）を図面の上から順に番号', rows.length === 4 && /^1 距離 57\.5/.test(rows[0]) && /^2 軸 φ20/.test(rows[1]) && /^3 穴 φ30 \+0\.1\/0 → φ30\.05 （\+0\.05）/.test(rows[2]) && /^4 距離 66\.1/.test(rows[3]) && seg[0] === 'モデル修正 モデル 0/4・CAM 0/4*' && seg[1] === '形状ごと', JSON.stringify([seg, rows]));
-  ok('Y2 各行に「図面の値 → 中央値（動かす量）」', /57\.5 \+0\.2\/0 → 57\.6 （\+0\.1）/.test(rows[0]) && /φ20 -0\.02\/-0\.041 → φ19\.9695 （−0\.0305）/.test(rows[1]) && /66\.1 0\/-0\.2 → 66 （−0\.1）/.test(rows[3]), JSON.stringify(rows));
+  ok('Y1 CAMタブは「モデル修正」から開き、片側・非対称の距離と径（穴も軸も。±は出さない、形状の値と同じものは1つ）をビューごとに番号（A-A の 57.5・66.1 → φ20 → φ30）', rows.length === 4 && /^1 距離 57\.5/.test(rows[0]) && /^2 距離 66\.1/.test(rows[1]) && /^3 軸 φ20/.test(rows[2]) && /^4 穴 φ30 \+0\.1\/0 → φ30\.05 （\+0\.05）/.test(rows[3]) && seg[0] === 'モデル修正 モデル 0/4・CAM 0/4*' && seg[1] === '形状ごと', JSON.stringify([seg, rows]));
+  ok('Y2 各行に「図面の値 → 中央値（動かす量）」', /57\.5 \+0\.2\/0 → 57\.6 （\+0\.1）/.test(rows[0]) && /φ20 -0\.02\/-0\.041 → φ19\.9695 （−0\.0305）/.test(rows[2]) && /66\.1 0\/-0\.2 → 66 （−0\.1）/.test(rows[1]), JSON.stringify(rows));
   const pins = () => pg.$$eval('.mod-pin', e => e.map(x => ({ t:x.innerText.replace(/\s+/g, ' ').trim(), red:x.style.borderColor.includes('217') || x.style.border.includes('rgb(217'), green:x.style.border.includes('rgb(24, 128, 56)'), orange:x.style.border.includes('rgb(242, 153, 0)') })));
   let pn = await pins();
   ok('Y3 図面には対象全部に番号と枠（未は赤）、中央値はまだ出さない', pn.length === 4 && pn.map(x => x.t).sort().join() === '1,2,3,4' && pn.every(x => x.red) && (await pg.$$('.mod-box')).length === 4 && (await pg.$$('.mod-pin-mid')).length === 0, JSON.stringify(pn));
@@ -674,16 +682,15 @@ async function modTests(browser, html, errs) {
   const sel0 = await pg.evaluate(() => DRW.sel);
   const hd = await pg.$$eval('.mod-head span', e => e.map(x => x.textContent)), lg = await pg.$eval('.mod-legend', e => e.innerText.replace(/\s+/g, ' '));
   ok('Y6a チェック欄は「モデル」「CAM」の2つ（見出しと色の凡例）', hd[0] === 'モデル' && hd[1] === 'CAM' && /未 モデル修正済み CAM作成済み/.test(lg) && (await pg.$$('.mod-mdl')).length === 4 && (await pg.$$('.mod-chk')).length === 4, JSON.stringify([hd, lg]));
-  await (await pg.$$('.mod-mdl'))[0].check(); await (await pg.$$('.mod-mdl'))[1].check(); await (await pg.$$('.mod-chk'))[0].check(); await pg.waitForTimeout(800);
+  await (await pg.$$('.mod-mdl'))[0].check(); await (await pg.$$('.mod-mdl'))[2].check(); await (await pg.$$('.mod-chk'))[0].check(); await pg.waitForTimeout(800);
   const pr = await pg.evaluate(() => JSON.parse(localStorage.getItem('_projects')).find(p => p.drawingNo === 'MD-1'));
   pn = await pins();
   const seg2 = await pg.$eval('.cam-seg', e => e.textContent);
   const nos = await pg.$$eval('.mod-no', e => e.map(x => x.style.background));
-  ok('Y6 モデルとCAMを別々に保存（距離: mchk/chk、軸: mdlChk/camDone）・番号の丸は 緑=CAM済み／オレンジ=モデルだけ済み／赤=未・「モデル 2/4・CAM 1/4」・選んでいる行は変わらない', pr.nc.dists.find(x => x.nominal === 57.5).mchk === true && pr.nc.dists.find(x => x.nominal === 57.5).chk === true && pr.dims.find(x => x.name === 'φ20').mdlChk === true && !pr.dims.find(x => x.name === 'φ20').camDone && pn.filter(x => x.green).length === 1 && pn.filter(x => x.orange).length === 1 && nos.join('|') === 'rgb(24, 128, 56)|rgb(242, 153, 0)|rgb(217, 48, 37)|rgb(217, 48, 37)' && seg2 === 'モデル修正 モデル 2/4・CAM 1/4' && await pg.evaluate(() => DRW.sel) === sel0, JSON.stringify([seg2, nos, pn]));
+  ok('Y6 モデルとCAMを別々に保存（距離: mchk/chk、軸: mdlChk/camDone）・番号の丸は 緑=CAM済み／オレンジ=モデルだけ済み／赤=未・「モデル 2/4・CAM 1/4」・選んでいる行は変わらない', pr.nc.dists.find(x => x.nominal === 57.5).mchk === true && pr.nc.dists.find(x => x.nominal === 57.5).chk === true && pr.dims.find(x => x.name === 'φ20').mdlChk === true && !pr.dims.find(x => x.name === 'φ20').camDone && pn.filter(x => x.green).length === 1 && pn.filter(x => x.orange).length === 1 && nos.join('|') === 'rgb(24, 128, 56)|rgb(217, 48, 37)|rgb(242, 153, 0)|rgb(217, 48, 37)' && seg2 === 'モデル修正 モデル 2/4・CAM 1/4' && await pg.evaluate(() => DRW.sel) === sel0, JSON.stringify([seg2, nos, pn]));
   await pg.click('.cam-seg:has-text("形状ごと")'); await pg.waitForTimeout(600);
   const cards = await pg.$$eval('.cam-row', e => e.map(x => x.innerText.slice(0, 12)));
-  const c57 = await pg.$$eval('.cam-row', e => { const c = e.find(x => /57\.5 \+0\.2\/0（/.test(x.innerText)); return c ? c.querySelector('.cam-chk').checked : null; });
-  ok('Y7 「形状ごと」に切り替えると従来のカード（モデル修正の番号は図面に出さない）、距離のチェックは共有', cards.length >= 3 && c57 === true && (await pg.$$('.mod-pin')).length === 0, JSON.stringify([cards, c57]));
+  ok('Y7 「形状ごと」に切り替えると見るだけのカード（チェック欄なし、モデル修正の番号は図面に出さない）', cards.length >= 3 && (await pg.$$('.cam-chk')).length === 0 && (await pg.$$('.mod-pin')).length === 0, JSON.stringify(cards));
   await pg.click('.cam-seg:has-text("モデル修正")'); await pg.waitForTimeout(600);
   ok('Y8 「モデル修正」に戻ると一覧と番号が戻る', (await pg.$$('.mod-row')).length === 4 && (await pg.$$('.mod-pin')).length === 4);
   // a job without CAM data: shafts only, no switch
@@ -706,8 +713,7 @@ async function modTests(browser, html, errs) {
   await (await pg.$$('.mod-chk'))[0].check(); await pg.waitForTimeout(500);
   await pg.click('.cam-seg:has-text("形状ごと")'); await pg.waitForTimeout(500);
   const c3 = await pg.$$eval('.cam-row', e => e.map(x => x.innerText.replace(/\s+/g, ' ')));
-  const ck3 = await pg.$eval('.cam-row', e => [...e.querySelectorAll('.cam-chk')].map(x => x.checked));
-  ok('Y11 形状ごとでは、その形状のカードに「軸径 φ16 …（普通）」で入り、チェックは共有', /軸径 φ16 0\/-0\.3（15\.7〜16）/.test(c3[0]) && /中央 φ15\.85/.test(c3[0]) && ck3.join() === 'false,true', JSON.stringify([c3[0], ck3]));
+  ok('Y11 形状ごとでは、その形状のカードに「軸径 φ16 …（普通）」で入る（チェック欄なし）', /軸径 φ16 0\/-0\.3（15\.7〜16）/.test(c3[0]) && /中央 φ15\.85/.test(c3[0]) && (await pg.$$('.cam-chk')).length === 0, JSON.stringify(c3[0]));
   await pg.click('text=←'); await pg.waitForTimeout(300);
   await pg.click('text=JSONから取込'); await pg.fill('textarea', JSON.stringify(j3)); await pg.click('button:text-is("取込")'); await pg.waitForTimeout(700);
   const kept = await pg.evaluate(() => JSON.parse(localStorage.getItem('_projects')).find(p => p.drawingNo === 'MD-3').nc.dists[0].chk);
@@ -737,8 +743,8 @@ async function modTests(browser, html, errs) {
   const pr4 = await pg.evaluate(() => JSON.parse(localStorage.getItem('_projects')).find(p => p.drawingNo === 'MD-4'));
   ok('Y16 チェックの保存：カードの値は CAM＝形状の値ごとのチェック（形状ごとと共有）・モデル＝mchks、穴は寸法の camDone / mdlChk', pr4.nc.features[0].chks.includes('depth|溝幅 4 +0.25/0') && pr4.nc.features[0].mchks.includes('depth|溝幅 4 +0.25/0') && pr4.dims.find(x => x.name === 'φ115').camDone === true && pr4.dims.find(x => x.name === 'φ115').mdlChk === true && await pg.$eval('.cam-seg', e => e.textContent) === 'モデル修正 モデル 3/7・CAM 2/7', JSON.stringify([pr4.nc.features[0], await pg.$eval('.cam-seg', e => e.textContent)]));
   await pg.click('.cam-seg:has-text("形状ごと")'); await pg.waitForTimeout(500);
-  const ck4 = await pg.$$eval('.cam-row', e => { const c = e.find(x => /溝幅 4/.test(x.innerText)); return c ? [...c.querySelectorAll('.cam-chk')].map(x => x.checked) : null; });
-  ok('Y17 形状ごとのカードでも、その値（溝幅 4）が済みになっている', Array.isArray(ck4) && ck4.filter(Boolean).length === 1, JSON.stringify(ck4));
+  const c4 = await pg.$$eval('.cam-row', e => e.some(x => /溝幅 4/.test(x.innerText)));
+  ok('Y17 形状ごとのカードにも値（溝幅 4）は出るが、チェックはモデル修正の1か所だけ（カードにチェック欄なし）', c4 && (await pg.$$('.cam-chk')).length === 0, String(c4));
   await pg.click('text=←'); await pg.waitForTimeout(300);
   await pg.click('text=JSONから取込'); await pg.fill('textarea', JSON.stringify(j4)); await pg.click('button:text-is("取込")'); await pg.waitForTimeout(700);
   const pr5 = await pg.evaluate(() => JSON.parse(localStorage.getItem('_projects')).find(p => p.drawingNo === 'MD-4'));
@@ -758,6 +764,53 @@ async function modTests(browser, html, errs) {
   return R;
 }
 
+async function modTests2(browser, html, errs) {
+  // v2.19.0 (2026/11/30): CAM checks only in the モデル修正 list (+「CAMで確認」), old card checks moved, numbers by view, numbers that never move, a check never moves the drawing
+  const pg = await open(browser, html, 1180, 820, errs, 'mod2');
+  const st = path.join(__dirname, 'stubs'), fx = path.join(__dirname, 'fixtures');
+  await pg.route(/accounts\.google\.com\/gsi\/client/, r => r.fulfill({ path:path.join(st,'gsi.js'), contentType:'application/javascript' }));
+  await pg.route(/apis\.google\.com\/js\/api\.js/, r => r.fulfill({ path:path.join(st,'picker.js'), contentType:'application/javascript' }));
+  await pg.route(/googleapis\.com\/drive\/v3\/files/, r => r.fulfill({ path:path.join(fx,'test_drawing.pdf'), contentType:'application/pdf' }));
+  pg.removeAllListeners('dialog'); pg.on('dialog', d => d.accept());
+  await pg.goto('file://' + path.resolve(html)); await pg.waitForTimeout(300);
+  const R = [], ok = (n, c, i) => R.push(`${c ? 'OK ' : 'NG '} ${n}${i ? '  ' + i : ''}`);
+  const L = (x, y) => [{ p:1, x, y, w:0.02, h:0.03 }];
+  const j = { partName:'MODV', drawingNo:'MV-1',
+    dims:[{ name:'φ115', nominal:115, upper:1, lower:0, type:'穴', locs:L(0.2, 0.2) }],
+    nc:{ features:[{ name:'溝', view:'J', dia:['φ115 +1/0'], thread:'M6', chamfer:['C0.5'], note:'メモ', chks:['dia|φ115 +1/0', 'thread|M6'],
+                     locs:[{ p:1, x:0.2, y:0.2, w:0.02, h:0.03, v:'dia:0' }, { p:1, x:0.6, y:0.6, w:0.02, h:0.03, v:'thread' }] }],
+         dists:[{ nominal:1, upper:0.1, lower:0, view:'H', locs:L(0.1, 0.1) }, { nominal:2, upper:0.1, lower:0, view:'J', locs:L(0.3, 0.1) },
+                { nominal:3, upper:0.1, lower:0, view:'H', locs:L(0.12, 0.3) }, { nominal:4, upper:0.1, lower:0, view:'J', locs:L(0.32, 0.3) }] },
+    drawing:{ fileId:'MDFILE', name:'MV-1.pdf' } };
+  await pg.click('text=JSONから取込'); await pg.fill('textarea', JSON.stringify(j)); await pg.click('button:text-is("取込")'); await pg.waitForTimeout(700);
+  await pg.click('button:text-matches("^CAM")'); await pg.waitForTimeout(300); await modv(pg);
+  const op = await pg.$('button:text-is("図面を開く")'); if (op) await op.click(); await pg.waitForSelector('canvas', { timeout:10000 }).catch(() => {}); await pg.waitForTimeout(800);
+  const rows = await pg.$$eval('.mod-row', e => e.map(x => x.innerText.replace(/\s+/g, ' ').trim()));
+  const names = rows.map(x => (x.match(/^\d+ \S+ (\S+)/) || [])[1]);
+  ok('Y20 番号はビューごと（H の 1・3 → J の 2・φ115・4）。ビューをまたいで行ったり来たりしない', names.join() === '1,3,2,φ115,4', JSON.stringify(rows));
+  const pr = await pg.evaluate(() => JSON.parse(localStorage.getItem('_projects')).find(p => p.drawingNo === 'MV-1'));
+  const r115 = await pg.$$eval('.mod-row', e => e.filter(x => /φ115/.test(x.innerText)).map(x => x.querySelector('.mod-chk').checked));
+  ok('Y21 カードに付いていたチェックの移し替え：モデル修正に測定の寸法で出る φ115 は寸法の CAM へ、ねじ M6 はそのまま「CAMで確認」で済み', pr.dims[0].camDone === true && JSON.stringify(pr.nc.features[0].chks) === '["thread|M6"]' && r115.join() === 'true' && (await pg.$$eval('.cam-item', e => e.filter(x => /M6/.test(x.innerText)).map(x => x.querySelector('.cam-ichk').checked))).join() === 'true', JSON.stringify([pr.dims[0], pr.nc.features[0].chks, r115]));
+  const lw = await pg.$$eval('.cam-item', e => e.map(x => x.innerText.replace(/\s+/g, ' ').trim()));
+  await pg.click('.cam-item:has-text("M6")'); await pg.waitForTimeout(1200);
+  ok('Y22 「CAMで確認」に ねじ・面取り・注記。図面に番号は出さず（番号は上の段の5つだけ）、行を押すとその値の位置に赤枠。位置のない値は「図面に位置なし」', lw.length === 3 && /^ねじ M6/.test(lw[0]) && lw.some(x => /^面取り・R C0\.5/.test(x) && /図面に位置なし/.test(x)) && lw.some(x => /^注記 メモ/.test(x)) && (await pg.$$('.mod-pin')).length === 5 && (await pg.$$('.drw-hl')).length === 1, JSON.stringify(lw));
+  const pos = () => pg.$$eval('.mod-pin-no', e => { const pg0 = document.querySelector('canvas').parentElement.getBoundingClientRect(); return e.map(x => { const r = x.getBoundingClientRect(); return x.textContent + '@' + Math.round(r.left - pg0.left) + ',' + Math.round(r.top - pg0.top); }).sort(); });
+  await pg.click('.cam-item:has-text("注記")'); await pg.waitForTimeout(1000);
+  const p0 = await pos();
+  await pg.click('.mod-row >> nth=0'); await pg.waitForTimeout(1200); const p1 = await pos();
+  await pg.click('.mod-row >> nth=3'); await pg.waitForTimeout(1200); const p2 = await pos();
+  ok('Y23 行を選んでも番号の丸の位置は変わらない（選んだ番号だけ札が伸びる）', p0.length === 5 && JSON.stringify(p0) === JSON.stringify(p1) && JSON.stringify(p0) === JSON.stringify(p2) && (await pg.$$('.mod-pin-mid')).length === 1, JSON.stringify([p0, p1, p2]));
+  const sc = () => pg.evaluate(() => { const v = document.querySelector('canvas').parentElement.parentElement; return v.scrollLeft + ',' + v.scrollTop; });
+  await pg.evaluate(() => { const v = document.querySelector('canvas').parentElement.parentElement; v.scrollLeft = 150; v.scrollTop = 120; }); await pg.waitForTimeout(300);
+  const s0 = await sc();
+  await (await pg.$$('.mod-chk'))[1].check(); await pg.waitForTimeout(1000); const s1 = await sc();
+  await (await pg.$$('.mod-mdl'))[2].check(); await pg.waitForTimeout(1000); const s2 = await sc();
+  await (await pg.$$('.cam-ichk'))[1].check(); await pg.waitForTimeout(800); const s3 = await sc();
+  ok('Y24 チェックを押しても図面は動かない（選んでいる寸法の位置へ戻らない）', s0 === '150,120' && s1 === s0 && s2 === s0 && s3 === s0 && (await pg.$$('.mod-pin')).length === 5, JSON.stringify([s0, s1, s2, s3]));
+  await pg.close();
+  return R;
+}
+
 (async () => {
   const browser = await chromium.launch(); const errs = [];
   const a = await shots(browser, baseHtml, 'before', errs), b = await shots(browser, newHtml, 'after', errs);
@@ -769,6 +822,7 @@ async function modTests(browser, html, errs) {
   for (const r of await genDrawTests(browser, newHtml, errs)) console.log(r);
   console.log('== CAMタブ モデル修正の試験（改修後）');
   for (const r of await modTests(browser, newHtml, errs)) console.log(r);
+  for (const r of await modTests2(browser, newHtml, errs)) console.log(r);
   console.log('== 図面のマウス操作の試験（改修後）');
   for (const r of await mouseTests(browser, newHtml, errs)) console.log(r);
   console.log('== CAMの値ごとのチェック・中央値の試験（改修後）');
