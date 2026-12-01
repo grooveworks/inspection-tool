@@ -691,7 +691,7 @@ async function modTests(browser, html, errs) {
   pn = await pins();
   const seg2 = await pg.$eval('.cam-seg', e => e.textContent);
   const nos = await pg.$$eval('.mod-no', e => e.map(x => x.style.background));
-  ok('Y6 モデルとCAMを別々に保存（距離: mchk/chk、軸: mdlChk/camDone）・番号の丸は 緑=CAM済み／オレンジ=モデルだけ済み／赤=未・「モデル 2/4・CAM 1/4」・選んでいる行は変わらない', pr.nc.dists.find(x => x.nominal === 57.5).mchk === true && pr.nc.dists.find(x => x.nominal === 57.5).chk === true && pr.dims.find(x => x.name === 'φ20').mdlChk === true && !pr.dims.find(x => x.name === 'φ20').camDone && pn.filter(x => x.green).length === 1 && pn.filter(x => x.orange).length === 1 && nos.join('|') === 'rgb(24, 128, 56)|rgb(217, 48, 37)|rgb(242, 153, 0)|rgb(217, 48, 37)' && seg2 === 'モデル修正 モデル 2/4・CAM 1/4' && await pg.evaluate(() => DRW.sel) === sel0, JSON.stringify([seg2, nos, pn]));
+  ok('Y6 モデルとCAMを別々に保存（モデル: 距離 mchk・軸 mdlChk、CAM: 距離は同じ値の形状「段」の camDone＝66.1 も同じ段なので一緒に済み）・番号の丸は 緑=CAM済み／オレンジ=モデルだけ済み／赤=未・「モデル 2/4・CAM 2/4」・選んでいる行は変わらない', pr.nc.dists.find(x => x.nominal === 57.5).mchk === true && !pr.nc.dists.find(x => x.nominal === 57.5).chk && pr.nc.features[0].camDone === true && pr.dims.find(x => x.name === 'φ20').mdlChk === true && !pr.dims.find(x => x.name === 'φ20').camDone && pn.filter(x => x.green).length === 2 && pn.filter(x => x.orange).length === 1 && nos.join('|') === 'rgb(24, 128, 56)|rgb(24, 128, 56)|rgb(242, 153, 0)|rgb(217, 48, 37)' && seg2 === 'モデル修正 モデル 2/4・CAM 2/4' && await pg.evaluate(() => DRW.sel) === sel0, JSON.stringify([seg2, nos, pn]));
   await pg.click('.cam-seg:has-text("形状ごと")'); await pg.waitForTimeout(600);
   const cards = await pg.$$eval('.cam-row', e => e.map(x => x.innerText.slice(0, 12)));
   ok('Y7 「形状ごと」に切り替えると見るだけのカード（チェック欄なし、モデル修正の番号は図面に出さない）', cards.length >= 3 && (await pg.$$('.cam-chk')).length === 0 && (await pg.$$('.mod-pin')).length === 0, JSON.stringify(cards));
@@ -814,6 +814,19 @@ async function modTests2(browser, html, errs) {
   await (await pg.$$('.mod-mdl'))[2].check(); await pg.waitForTimeout(1000); const s2 = await sc();
   await (await pg.$$('.cam-ichk'))[0].uncheck(); await pg.waitForTimeout(800); const s3 = await sc();
   ok('Y24 チェックを押しても図面は動かない（選んでいる寸法の位置へ戻らない）', s0 === '150,120' && s1 === s0 && s2 === s0 && s3 === s0 && (await pg.$$('.mod-pin')).length === 5, JSON.stringify([s0, s1, s2, s3]));
+  // v2.20.1: CAM distances without "f" are tied to the feature that shows the same value (same view first, then the nearest) — one CAM check
+  const j6 = { partName:'MODL', drawingNo:'ML-1',
+    nc:{ features:[{ name:'溝A', view:'H', depth:['溝幅 2.7 +0.25/0'], rough:'3.2', locs:[{ p:1, x:0.1, y:0.1, w:0.02, h:0.03, v:'depth:0' }] },
+                   { name:'溝B', view:'J', depth:['溝幅 2.7 +0.25/0'], rough:'3.2', locs:[{ p:1, x:0.5, y:0.1, w:0.02, h:0.03, v:'depth:0' }] }],
+         dists:[{ nominal:2.7, upper:0.25, lower:0, view:'H', locs:L(0.1, 0.1) }, { nominal:2.7, upper:0.25, lower:0, view:'J', locs:L(0.5, 0.1) }] } };
+  await pg.click('text=←'); await pg.waitForTimeout(300);
+  await pg.click('text=JSONから取込'); await pg.fill('textarea', JSON.stringify(j6)); await pg.click('button:text-is("取込")'); await pg.waitForTimeout(700);
+  await pg.click('button:text-matches("^CAM")'); await pg.waitForTimeout(400); await modv(pg);
+  const rows6 = await pg.$$eval('.mod-row', e => e.map(x => x.innerText.replace(/\s+/g, ' ').trim()));
+  await (await pg.$$('.mod-chk'))[0].check(); await pg.waitForTimeout(600);
+  const pr6 = await pg.evaluate(() => JSON.parse(localStorage.getItem('_projects')).find(p => p.drawingNo === 'ML-1'));
+  const lw6 = await pg.$$eval('.cam-item', e => e.map(x => [x.querySelector('.cam-fname').textContent, x.querySelector('.cam-ichk').checked, [...x.querySelectorAll('.cam-modno')].map(b => b.textContent).join()]));
+  ok('Y25 所属の書かれていないCAMの距離も、同じ値を持つ形状（同じビュー）とつながる：上の段の 1（H の 2.7）のCAMで溝Aだけ済み、下の段の値に上の段の番号（溝A=1・溝B=2）', rows6.length === 2 && /溝A/.test(rows6[0]) && /溝B/.test(rows6[1]) && pr6.nc.features[0].camDone === true && pr6.nc.features[1].camDone !== true && JSON.stringify(lw6) === JSON.stringify([['溝A', true, '1'], ['溝B', false, '2']]) && !pr6.nc.dists[0].chk, JSON.stringify([rows6, lw6, pr6.nc.features.map(f => f.camDone)]));
   await pg.close();
   return R;
 }

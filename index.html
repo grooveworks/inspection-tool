@@ -26,7 +26,7 @@ a{color:#0062CC;text-decoration:none}a:hover{color:#004A99}
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
 <script>
-const VER = "v2.20.0";
+const VER = "v2.20.1";
 
 const FB = {apiKey:"AIzaSyAvrk3u_b_TChw_FbSpXPOuIxk-_4Afnto",authDomain:"inspection-tool-f7c6e.firebaseapp.com",projectId:"inspection-tool-f7c6e",storageBucket:"inspection-tool-f7c6e.firebasestorage.app",messagingSenderId:"316259821956",appId:"1:316259821956:web:940bb39c64267a2fe015d1"};
 let db = null, useFB = false, inited = false, auth = null;
@@ -1440,7 +1440,15 @@ function modItems(P, nc, opt){
   const out = [], off = x => Math.abs((x.upper || 0) + (x.lower || 0)) > 1e-9;
   const near = (A, B) => A.some(a => B.some(b => a.p === b.p && a.x < b.x + b.w + .003 && b.x < a.x + a.w + .003 && a.y < b.y + b.h + .003 && b.y < a.y + a.h + .003));
   const feats = nc ? nc.features : [];
-  const fv = m => { for (const f of feats) for (const k of ["dia", "depth"]) for (const t of f[k] || []){ const v = modVal(t); if (v && sameTol({ pre:v.pre, nominal:v.n, upper:v.u, lower:v.l }, m)) return f; } return null; };   // the card that shows the same value
+  // the card that shows the same value (v2.20.1: when several cards have it, the one in the same view, then the one drawn nearest)
+  const fv = m => { const c = [];
+    for (const f of feats) ["dia", "depth"].forEach(k => (f[k] || []).forEach((t, i) => { const v = modVal(t);
+      if (!v || !sameTol({ pre:v.pre, nominal:v.n, upper:v.u, lower:v.l }, m)) return;
+      const vl = (f.locs || []).filter(b => b.v === k + ":" + i), L = vl.length ? vl : (f.locs || []);
+      let g = 1e9; L.forEach(a => (m.locs || []).forEach(b => { if (a.p === b.p) g = Math.min(g, Math.hypot((a.x + a.w / 2) - (b.x + b.w / 2), (a.y + a.h / 2) - (b.y + b.h / 2))); }));
+      c.push({ f, same:(m.view || m.o && m.o.view || "") !== "" && (f.view || "") === (m.view || m.o.view), g }); }));
+    if (!c.length) return null;
+    c.sort((a, b) => (b.same - a.same) || (a.g - b.g)); return c[0].f; };
   (nc ? nc.dists : []).filter(off).forEach(x => { const f = x.f ? feats.find(y => y.name === x.f) : null;
     out.push({ src:"dist", kind:x.kind === "軸" ? "軸" : "距離", o:x, name:(x.kind === "軸" ? "φ" : "") + x.nominal, pre:x.kind === "軸" ? "φ" : "", gen:/^普通/.test(x.note || ""), nominal:x.nominal, upper:x.upper, lower:x.lower, view:x.view || (f ? f.view : ""), vk:x.view || (f ? f.view : ""), note:x.note || "", locs:x.locs || [],
     get done(){ return x.chk === true; }, set done(b){ x.chk = b; }, get mdl(){ return x.mchk === true; }, set mdl(b){ x.mchk = b; } }); });
@@ -1460,8 +1468,9 @@ function modItems(P, nc, opt){
       get mdl(){ return (f.mchks || []).includes(key); }, set mdl(b){ f.mchks = (f.mchks || []).filter(c => c !== key); if (b) f.mchks.push(key); } };
     if (!out.some(o => sameTol(o, m))) out.push(m); })));
   // v2.20.0: a dimension that belongs to a feature of 「CAMで確認」 shares that feature's CAM check (one check, shown in both places)
-  if (!(opt && opt.raw)) out.forEach(m => { const F = m.src === "feat" ? m.o : m.src === "dist" ? (m.o.f ? feats.find(y => y.name === m.o.f) : null) : fv(m);
-    if (F && camShow(F, nc).length){ m.F = F; Object.defineProperty(m, "done", { get(){ return F.camDone === true; }, set(b){ F.camDone = b; }, configurable:true }); } });
+  // v2.20.1: a CAM distance without "f" is tied to its feature by the same value too (like a measured dimension)
+  if (!(opt && opt.raw)) out.forEach(m => { const F = m.src === "feat" ? m.o : m.src === "dist" ? (m.o.f ? feats.find(y => y.name === m.o.f) : fv(m)) : fv(m);
+    if (F && camShow(F, nc).length){ m.F = F; if (!m.note) m.note = F.name || ""; Object.defineProperty(m, "done", { get(){ return F.camDone === true; }, set(b){ F.camDone = b; }, configurable:true }); } });
   const res = viewOrder(out);
   res.forEach((m, i) => { m.no = i + 1; m.mid = r4(m.nominal + (m.upper + m.lower) / 2); m.dlt = r4((m.upper + m.lower) / 2); });
   return res;
@@ -1663,9 +1672,12 @@ function modList(list, mods, cams, setRows, rowEls, select, redraw){
       return h("div", { style:"display:flex;gap:6px;align-items:baseline;flex-wrap:wrap;margin-top:3px" }, [
         h("span", { style:"font-size:11px;font-weight:700;padding:0 6px;border-radius:6px;background:#F1F3F4;color:#5F6368;flex-shrink:0", text:lab }),
         ...vs.map(v => { const g = /（普通）/.test(v.t);
+          const vv = /^(dia|depth|dist)$/.test(v.k) ? modVal(v.t.replace(/^[^\dφΦRC(（+\-−]*/, "")) : null;
+          const mm = vv ? mods.find(m => m.F && m.F === c.f && sameTol(m, { pre:vv.pre, nominal:vv.n, upper:vv.u, lower:vv.l })) : null;   // the same item as a モデル修正 row
           return h("span", { class:"cam-v", style:MONO + ";font-size:13px;padding:1px 5px;border-radius:5px;border:1px solid #DADCE0;" + (v.locs.length ? "cursor:pointer;background:#FFF" : "background:#F8F9FA;color:#80868B"),
             onclick: e => { e.stopPropagation(); if (v.locs.length) select(v.ix); } },
-            [ h("span", { text: g ? v.t.replace("（普通）", "") : v.t }), g ? h("span", { class:"gen-badge", style:"font-size:10px;font-weight:700;margin-left:4px;color:#5F6368", text:"普通" }) : null,
+            [ mm ? h("span", { class:"cam-modno", title:"モデル修正の " + mm.no + " と同じ（チェックも共通）", style:"display:inline-block;min-width:18px;height:18px;line-height:18px;border-radius:9px;margin-right:5px;text-align:center;font:800 11px sans-serif;color:#FFF;background:" + MODCOL(mm), text:String(mm.no) }) : null,
+              h("span", { text: g ? v.t.replace("（普通）", "") : v.t }), g ? h("span", { class:"gen-badge", style:"font-size:10px;font-weight:700;margin-left:4px;color:#5F6368", text:"普通" }) : null,
               v.mid ? h("span", { class:"cam-mid", style:"font-size:11px;color:#5F6368;margin-left:6px", text:"中央 " + v.mid }) : null ]); }) ]); });
     const el = h("div", { class:"cam-item", style:"display:flex;gap:10px;align-items:flex-start;padding:8px 12px;border-bottom:1px solid #E8EAED;" + (c.locs.length ? "cursor:pointer" : ""),
       onclick: e => { if (!c.locs.length || e.target.closest("input")) return; select(i); } }, [
@@ -1679,7 +1691,8 @@ function modList(list, mods, cams, setRows, rowEls, select, redraw){
         c.locs.length ? null : h("div", { style:"font-size:11px;color:#5F6368;margin-top:2px", text:"（図面に位置なし）" })
       ])
     ]);
-    el.__sync = () => { const cb = el.querySelector(".cam-ichk"); if (cb) cb.checked = c.done; el.style.opacity = c.done ? ".55" : ""; };
+    el.__sync = () => { const cb = el.querySelector(".cam-ichk"); if (cb) cb.checked = c.done; el.style.opacity = c.done ? ".55" : "";
+      el.querySelectorAll(".cam-modno").forEach(b => { const m = mods.find(x => String(x.no) === b.textContent); if (m) b.style.background = MODCOL(m); }); };
     el.__sync();
     el.__mark = on => { el.style.background = on ? "#E1F0FF" : ""; el.style.boxShadow = on ? "inset 4px 0 0 #007AFF" : ""; };
     rowEls[i] = el; c.vals.forEach(v => { rowEls[v.ix] = el; });
