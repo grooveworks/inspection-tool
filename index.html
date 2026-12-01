@@ -26,7 +26,7 @@ a{color:#0062CC;text-decoration:none}a:hover{color:#004A99}
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
 <script>
-const VER = "v2.20.1";
+const VER = "v2.21.0";
 
 const FB = {apiKey:"AIzaSyAvrk3u_b_TChw_FbSpXPOuIxk-_4Afnto",authDomain:"inspection-tool-f7c6e.firebaseapp.com",projectId:"inspection-tool-f7c6e",storageBucket:"inspection-tool-f7c6e.firebasestorage.app",messagingSenderId:"316259821956",appId:"1:316259821956:web:940bb39c64267a2fe015d1"};
 let db = null, useFB = false, inited = false, auth = null;
@@ -349,7 +349,8 @@ function ncFromJSON(nc){
     x.chks = Array.isArray(f.chks) ? [...new Set(f.chks.filter(k => typeof k === "string" && k))]
            : f.chk === true ? ncValues(x).map(([k, t]) => k + "|" + t) : [];   // before v2.14.0 one check meant the whole feature was done
     x.mchks = Array.isArray(f.mchks) ? [...new Set(f.mchks.filter(k => typeof k === "string" && k))] : [];   // モデル修正 done (v2.18.0), same "field|value text" keys
-    if (typeof f.camDone === "boolean") x.camDone = f.camDone; else if (f.chk === true) x.camDone = true;   // v2.20.0: one CAM check per feature ("CAMプログラム作成済み")
+    if (typeof f.camDone === "boolean") x.camDone = f.camDone; else if (f.chk === true) x.camDone = true;
+    if (f.mdlDone === true) x.mdlDone = true;   // v2.21.0: モデル修正 of a feature that has no row in the モデル修正 list   // v2.20.0: one CAM check per feature ("CAMプログラム作成済み")
     return x; });
   const dists = (Array.isArray(nc.dists) ? nc.dists : []).map(d => {
     if (d.nominal == null || d.upper == null || d.lower == null) throw new Error("距離データの形式が不正です (nominal, upper, lower が必要)");
@@ -374,7 +375,8 @@ function camValues(f){ const out = ncValues(f); if (f.note) out.push(["note", f.
 function carryChecks(old, next){
   if (!old) return next;
   next.features.forEach(f => { const ov = old.features.find(x => x.name === f.name && (x.view || "") === (f.view || "")) || old.features.find(x => x.name === f.name);
-    if (ov && ov.camDone === true && f.camDone !== true) f.camDone = true; });
+    if (ov && ov.camDone === true && f.camDone !== true) f.camDone = true;
+    if (ov && ov.mdlDone === true && f.mdlDone !== true) f.mdlDone = true; });
   next.features.forEach(f => { const o = old.features.find(x => x.name === f.name); if (!o) return;
     camValues(f).forEach(([k, t]) => { const key = k + "|" + t;
       if (o.chks.includes(key) && !f.chks.includes(key)) f.chks.push(key);
@@ -1507,7 +1509,7 @@ function camItems(nc){
       get done(){ return f.camDone === true; }, set done(b){ f.camDone = b; } }); });
   nc.dists.filter(x => !x.f && Math.abs((x.upper || 0) + (x.lower || 0)) < 1e-9).forEach(x => {   // a ± distance of no feature: its own row
     const t = (x.kind === "軸" ? "φ" : "") + x.nominal + " " + fmtTol(x.upper) + "/" + fmtTol(x.lower);
-    rows.push({ f:null, vals:[{ k:"dist", t, grp:"公差", locs:x.locs || [], mid:"" }], view:x.view || "", vk:x.view || "", name:x.kind === "軸" ? "軸径" : "距離", note:x.note || "", locs:x.locs || [],
+    rows.push({ f:null, x, vals:[{ k:"dist", t, grp:"公差", locs:x.locs || [], mid:"" }], view:x.view || "", vk:x.view || "", name:x.kind === "軸" ? "軸径" : "距離", note:x.note || "", locs:x.locs || [],
       get done(){ return x.chk === true; }, set done(b){ x.chk = b; } }); });
   return { rows:viewOrder(rows), hidden };
 }
@@ -1652,7 +1654,7 @@ function modList(list, mods, cams, setRows, rowEls, select, redraw){
       ])
     ]);
     paint();
-    el.__sync = () => { const cb = el.querySelector(".mod-chk"); if (cb) cb.checked = m.done; paint(); };   // a CAM check shared with a feature row (v2.20.0)
+    el.__sync = () => { const cb = el.querySelector(".mod-chk"); if (cb) cb.checked = m.done; const mb = el.querySelector(".mod-mdl"); if (mb) mb.checked = m.mdl; paint(); };   // a CAM check shared with a feature row (v2.20.0)
     el.__mark = on => { el.style.background = on ? "#E1F0FF" : ""; el.style.boxShadow = on ? "inset 4px 0 0 #007AFF" : ""; };
     if (DRW.sel === i) el.__mark(true);
     rowEls[i] = el; list.appendChild(el);
@@ -1662,10 +1664,16 @@ function modList(list, mods, cams, setRows, rowEls, select, redraw){
   // 「CAMで確認」 (v2.20.0): one row per feature with what the 3D data does not tell; one CAM check per feature
   if (!crow.length && !cams.hidden.length) return;
   const cnt = h("span", { class:"cam-cnt", style:"font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;white-space:nowrap;margin-left:auto" });
-  cpaint = () => { const n = crow.filter(c => c.done).length, all = n === crow.length; cnt.textContent = (all ? "✓ " : "") + "済み " + n + "/" + crow.length; cnt.style.background = all ? "#E6F4EA" : "#F1F3F4"; cnt.style.color = all ? "#137333" : "#5F6368"; };
+  // v2.21.0 (2026/12/02 B): モデル of a feature row = all of its rows in the モデル修正 list (tapping it sets them all); a feature with none keeps its own (mdlDone)
+  crow.forEach(c => { const L = c.f ? mods.filter(m => m.F === c.f) : []; c.mrows = L;
+    Object.defineProperty(c, "mdl", { get(){ return L.length ? L.every(m => m.mdl) : (c.f ? c.f.mdlDone === true : c.x ? c.x.mchk === true : false); },
+      set(b){ if (L.length) L.forEach(m => { m.mdl = b; }); else if (c.f) c.f.mdlDone = b; else if (c.x) c.x.mchk = b; }, configurable:true }); });
+  cpaint = () => { const n = crow.filter(c => c.done).length, nm = crow.filter(c => c.mdl).length, all = n === crow.length; cnt.textContent = (all ? "✓ " : "") + "モデル " + nm + "/" + crow.length + "・CAM " + n + "/" + crow.length; cnt.style.background = all ? "#E6F4EA" : "#F1F3F4"; cnt.style.color = all ? "#137333" : "#5F6368"; };
   list.appendChild(h("div", { class:"cam-head", style:"margin-top:14px;padding:8px 12px 6px;border-top:2px solid #DADCE0" }, [
     h("div", { style:"display:flex;gap:8px;align-items:center" }, [ h("span", { style:"font-size:14px;font-weight:800;color:#202124;white-space:nowrap", text:"CAMで確認" }), cnt ]),
-    h("div", { style:"font-size:12px;color:#5F6368;margin-top:2px", text:"3Dデータだけでは分からない指示（ねじ・公差・幾何公差・粗さ）がある形状。CAMプログラムを作ったらチェック" }) ]));
+    h("div", { style:"font-size:12px;color:#5F6368;margin-top:2px", text:"3Dデータだけでは分からない指示（ねじ・公差・幾何公差・粗さ）がある形状。モデル修正が済んだら「モデル」、CAMプログラムを作ったら「CAM」。上の段にもある寸法（番号の丸）はチェックも共通" }) ]));
+  list.appendChild(h("div", { class:"cam-colhead", style:"display:flex;gap:10px;align-items:center;padding:4px 12px;font-size:11px;font-weight:700;color:#5F6368;border-top:1px solid #DADCE0;border-bottom:1px solid #DADCE0" }, [
+    h("span", { style:"width:34px;text-align:center", text:"モデル" }), h("span", { style:"width:34px;text-align:center", text:"CAM" }), h("span", { text:"形状・図面の指示" }) ]));
   cpaint();
   crow.forEach((c, j) => { const i = mods.length + j;
     const grp = CAMGRP.map(lab => { const vs = c.vals.filter(v => (v.grp || "公差") === lab); if (!vs.length) return null;
@@ -1681,7 +1689,8 @@ function modList(list, mods, cams, setRows, rowEls, select, redraw){
               v.mid ? h("span", { class:"cam-mid", style:"font-size:11px;color:#5F6368;margin-left:6px", text:"中央 " + v.mid }) : null ]); }) ]); });
     const el = h("div", { class:"cam-item", style:"display:flex;gap:10px;align-items:flex-start;padding:8px 12px;border-bottom:1px solid #E8EAED;" + (c.locs.length ? "cursor:pointer" : ""),
       onclick: e => { if (!c.locs.length || e.target.closest("input")) return; select(i); } }, [
-      h("span", { style:"width:34px;flex-shrink:0" }),
+      h("span", { style:"width:34px;display:flex;justify-content:center;flex-shrink:0;padding-top:2px" }, [ h("input", { type:"checkbox", class:"cam-imdl", checked:c.mdl, style:"width:22px;height:22px;margin:0",
+        onclick: e => e.stopPropagation(), onchange: e => { c.mdl = e.target.checked; save(); syncAll(); upd(); redraw(); } }) ]),
       h("span", { style:"width:34px;display:flex;justify-content:center;flex-shrink:0;padding-top:2px" }, [ h("input", { type:"checkbox", class:"cam-ichk", checked:c.done, style:"width:22px;height:22px;margin:0",
         onclick: e => e.stopPropagation(), onchange: e => { c.done = e.target.checked; save(); syncAll(); upd(); redraw(); } }) ]),
       h("div", { style:"min-width:0;flex:1" }, [
@@ -1691,7 +1700,7 @@ function modList(list, mods, cams, setRows, rowEls, select, redraw){
         c.locs.length ? null : h("div", { style:"font-size:11px;color:#5F6368;margin-top:2px", text:"（図面に位置なし）" })
       ])
     ]);
-    el.__sync = () => { const cb = el.querySelector(".cam-ichk"); if (cb) cb.checked = c.done; el.style.opacity = c.done ? ".55" : "";
+    el.__sync = () => { const cb = el.querySelector(".cam-ichk"); if (cb) cb.checked = c.done; const mb = el.querySelector(".cam-imdl"); if (mb) mb.checked = c.mdl; el.style.opacity = c.done ? ".55" : "";
       el.querySelectorAll(".cam-modno").forEach(b => { const m = mods.find(x => String(x.no) === b.textContent); if (m) b.style.background = MODCOL(m); }); };
     el.__sync();
     el.__mark = on => { el.style.background = on ? "#E1F0FF" : ""; el.style.boxShadow = on ? "inset 4px 0 0 #007AFF" : ""; };
