@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>この端末に残っているデータ（見るだけ）</title>
+<title>この端末に残っているデータ</title>
 <style>
   body { margin:0; font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif; background:#F1F3F4; color:#202124; }
   header { background:#FFF; border-bottom:1px solid #DADCE0; padding:14px 18px; }
@@ -23,15 +23,72 @@
   th { background:#F8F9FA; font-family:inherit; }
   td.l { text-align:left; font-family:inherit; }
   .msg { font-size:14px; padding:10px 0; }
+  button.go { background:#B3261E; color:#FFF; border-color:#B3261E; }
+  .res { font-size:14px; font-weight:700; margin-top:8px; white-space:pre-wrap; word-break:break-all; }
 </style>
 </head>
 <body>
 <header>
-  <h1>この端末に残っているデータ（見るだけ）</h1>
-  <div class="sub">この端末のブラウザに保存されている案件と測定値を、クラウドと並べて表示します。このページは何も書き換えません。<br>測定値がクラウドより多い案件は赤で表示します。「コピー」で、その案件のデータをまとめてコピーできます（Claude に貼り付けて送ってください）。</div>
+  <h1>この端末に残っているデータ</h1>
+  <div class="sub">この端末のブラウザに保存されている案件と測定値を、クラウドと並べて表示します。書き込むのは「クラウドに戻す」を2回押したときだけです。<br>測定値がクラウドより多い案件は赤で表示します。「コピー」で、その案件のデータをまとめてコピーできます（Claude に貼り付けて送ってください）。</div>
 </header>
 <main id="m"><div class="msg">読み込み中…</div></main>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
+<script src="https://accounts.google.com/gsi/client" async></script>
 <script>
+const FB = {apiKey:"AIzaSyAvrk3u_b_TChw_FbSpXPOuIxk-_4Afnto",authDomain:"inspection-tool-f7c6e.firebaseapp.com",projectId:"inspection-tool-f7c6e",storageBucket:"inspection-tool-f7c6e.firebasestorage.app",messagingSenderId:"316259821956",appId:"1:316259821956:web:940bb39c64267a2fe015d1"};
+const GCFG = { clientId:"651216188590-o5fj6sjrionnc30p9948cp3cdu1mf326.apps.googleusercontent.com", scope:"openid email https://www.googleapis.com/auth/drive.readonly", account:"info-manager@groove-works.jp", domain:"groove-works.jp" };
+const okUser = u => !!u && String(u.email || "").toLowerCase() === "info-manager@groove-works.jp";
+let FBA = null;
+function fbInit(){ if (!FBA){ if (!firebase.apps.length) firebase.initializeApp(FB); FBA = { db:firebase.firestore(), auth:firebase.auth() }; } return FBA; }
+function gToken(){
+  return new Promise((ok, ng) => {
+    if (!window.google || !google.accounts) return ng(new Error("Googleログイン部品を読み込めませんでした。再読み込みしてください。"));
+    google.accounts.oauth2.initTokenClient({ client_id:GCFG.clientId, scope:GCFG.scope, login_hint:GCFG.account, hd:GCFG.domain,
+      callback: r => r.error ? ng(new Error("Googleログインに失敗: " + r.error)) : ok(r.access_token),
+      error_callback: e => ng(new Error("Googleログインが中断されました" + (e && e.type ? " (" + e.type + ")" : ""))) }).requestAccessToken({ prompt:"" });
+  });
+}
+async function login(){
+  const { auth } = fbInit();
+  const u = await new Promise(ok => { const off = auth.onAuthStateChanged(x => { off(); ok(x); }); });
+  if (okUser(u)) return u;
+  const r = await auth.signInWithCredential(firebase.auth.GoogleAuthProvider.credential(null, await gToken()));
+  if (!okUser(r.user)) throw new Error(((r.user && r.user.email) || "このアカウント") + " では書き込めません");
+  return r.user;
+}
+async function cloudOne(id){
+  const r = await fetch("https://firestore.googleapis.com/v1/projects/inspection-tool-f7c6e/databases/(default)/documents/projects/" + encodeURIComponent(id));
+  if (r.status === 404) return null; if (!r.ok) throw new Error("クラウド " + r.status);
+  return Object.assign({ id }, fsVal({ mapValue: await r.json() }));
+}
+// write this device's copy of one project to the cloud; refuses if the cloud copy is newer
+async function restore(p, out){
+  out.textContent = "クラウドを確認中…";
+  const c = await cloudOne(p.id);
+  if (c && (c.updatedAt || 0) > (p.updatedAt || 0)) throw new Error("クラウドの方が新しいので戻しません（クラウド " + dt(c.updatedAt) + " ／ この端末 " + dt(p.updatedAt) + "）");
+  out.textContent = "ログイン中…";
+  await login();
+  out.textContent = "書き込み中…";
+  const q = JSON.parse(JSON.stringify(p)); q.updatedAt = Date.now();
+  await Promise.race([ fbInit().db.collection("projects").doc(q.id).set(q),
+    new Promise((_, ng) => setTimeout(() => ng(new Error("20秒待っても書き込みの返事がありません（通信を確認してください）")), 20000)) ]);
+  const a = await cloudOne(q.id);
+  if (!a || filled(a) !== filled(p)) throw new Error("書き込み後の確認で件数が合いません（クラウド " + (a ? filled(a) : 0) + "件）");
+  out.style.color = "#137333"; out.textContent = "戻しました。クラウド " + filled(a) + "件（" + dt(a.updatedAt) + "）。アプリを開き直してください。";
+}
+function restoreBtn(p, out){
+  let armed = false;
+  const b = el("button", { class:"go", text:"クラウドに戻す", onclick: async () => {
+    if (!armed){ armed = true; b.textContent = "もう一度押すと戻します"; out.style.color = ""; out.textContent = (p.partName || "") + " " + (p.drawingNo || "") + " の、この端末のデータ（測定値 " + filled(p) + "件）でクラウドを上書きします。"; return; }
+    b.disabled = true;
+    try { await restore(p, out); b.textContent = "戻しました"; }
+    catch(e){ out.style.color = "#B3261E"; out.textContent = "戻せませんでした: " + ((e && e.code) ? e.code + " / " : "") + (e && e.message || e); b.disabled = false; armed = false; b.textContent = "クラウドに戻す"; }
+  } });
+  return b;
+}
 const LS = "_projects";
 const m = document.getElementById("m");
 const el = (t, a, kids) => { const e = document.createElement(t); if (a) for (const k in a){ if (k === "text") e.textContent = a[k]; else if (k.startsWith("on")) e[k] = a[k]; else e.setAttribute(k, a[k]); } (kids || []).forEach(c => c && e.appendChild(c)); return e; };
@@ -64,6 +121,18 @@ function table(p){
       .concat(used.map(i => el("td", { text:String((ms[d.id] || [])[i] ?? "") })))))
   ]);
 }
+// other device: paste the text copied with 「コピー」 and restore it from here
+function pasteBox(){
+  const ta = el("textarea", { style:"width:100%;height:70px;margin-top:6px", placeholder:"別の端末で「コピー」したデータを、ここに貼り付け" });
+  const out = el("div", { class:"res" }), slot = el("span");
+  const read = el("button", { text:"貼り付けたデータを読む", onclick: () => {
+    slot.innerHTML = ""; out.style.color = ""; out.textContent = "";
+    try { const j = JSON.parse(ta.value); const p = j && j.recover && j.project; if (!p || !p.id) throw new Error("「コピー」したデータではありません");
+      out.textContent = (p.partName || "") + " " + (p.drawingNo || "") + "　測定値 " + filled(p) + "件（" + dt(p.updatedAt) + " 保存）"; slot.appendChild(restoreBtn(p, out)); }
+    catch(e){ out.style.color = "#B3261E"; out.textContent = "読めませんでした: " + e.message; }
+  } });
+  m.appendChild(el("div", { class:"card" }, [ el("div", { class:"name", text:"貼り付けて戻す（別の端末から）" }), ta, el("div", { class:"row", style:"margin-top:6px" }, [ read, slot ]), out ]));
+}
 (async () => {
   let local = [];
   try { local = JSON.parse(localStorage.getItem(LS) || "[]"); } catch(e){ m.innerHTML = ""; m.appendChild(el("div", { class:"msg", text:"この端末のデータを読めませんでした: " + e.message })); return; }
@@ -72,12 +141,13 @@ function table(p){
   m.innerHTML = "";
   const keys = []; for (let i = 0; i < localStorage.length; i++){ const k = localStorage.key(i); keys.push(k + "（" + Math.round((localStorage.getItem(k) || "").length / 1024) + "KB）"); }
   m.appendChild(el("div", { class:"sub", text:"この端末の保存データ: " + (keys.join("、") || "なし") + (cerr ? "　／クラウドを読めませんでした: " + cerr : "") }));
+  pasteBox();
   if (!local.length){ m.appendChild(el("div", { class:"msg", text:"この端末には案件が保存されていません。" })); return; }
   local.sort((a, b) => (filled(b) - (cl ? filled(cl.find(x => x.id === b.id)) : 0)) - (filled(a) - (cl ? filled(cl.find(x => x.id === a.id)) : 0)));
   local.forEach(p => {
     const c = cl ? cl.find(x => x.id === p.id) : null, nl = filled(p), nc = c ? filled(c) : null;
     const more = nc == null ? nl > 0 : nl > nc;
-    const box = el("div");
+    const box = el("div"), out = el("div", { class:"res" });
     m.appendChild(el("div", { class:"card" }, [
       el("div", { class:"row" }, [
         el("span", { class:"name", text:p.partName || "（品名なし）" }), el("span", { class:"no", text:p.drawingNo || "" }),
@@ -85,7 +155,8 @@ function table(p){
         el("span", { class:"sub", text:"この端末の最終保存 " + dt(p.updatedAt) + (c ? "　クラウド " + dt(c.updatedAt) : "") }),
         el("button", { text:"中身を見る", onclick: () => { box.innerHTML = ""; box.appendChild(table(p)); } }),
         el("button", { text:"コピー", onclick: async (e) => { const t = JSON.stringify({ recover:true, savedAt:p.updatedAt, project:p }); try { await navigator.clipboard.writeText(t); e.target.textContent = "コピーしました"; } catch(_){ const ta = el("textarea", { style:"width:100%;height:120px" }); ta.value = t; box.innerHTML = ""; box.appendChild(ta); ta.select(); e.target.textContent = "下の枠を全部選んでコピー"; } } })
-      ]),
+      ].concat(more ? [ restoreBtn(p, out) ] : [])),
+      out,
       box
     ]));
   });
