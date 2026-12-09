@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>この端末に残っているデータ（見るだけ）</title>
+<style>
+  body { margin:0; font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif; background:#F1F3F4; color:#202124; }
+  header { background:#FFF; border-bottom:1px solid #DADCE0; padding:14px 18px; }
+  h1 { font-size:18px; margin:0; }
+  .sub { font-size:13px; color:#5F6368; margin-top:4px; line-height:1.6; }
+  main { padding:14px; max-width:1100px; margin:0 auto; }
+  .card { background:#FFF; border:1px solid #DADCE0; border-radius:12px; padding:12px 14px; margin-bottom:10px; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .name { font-weight:700; font-size:15px; }
+  .no { font-family:ui-monospace,Menlo,monospace; font-size:13px; color:#5F6368; }
+  .pill { font-size:12px; font-weight:700; padding:3px 9px; border-radius:8px; white-space:nowrap; }
+  .more { background:#FCE8E6; color:#B3261E; }
+  .same { background:#F1F3F4; color:#5F6368; }
+  button { height:36px; padding:0 14px; border:1px solid #DADCE0; border-radius:9px; background:#FFF; font-size:14px; font-weight:700; color:#1A73E8; }
+  table { border-collapse:collapse; margin-top:10px; font-size:13px; }
+  th, td { border:1px solid #DADCE0; padding:4px 8px; text-align:center; font-family:ui-monospace,Menlo,monospace; }
+  th { background:#F8F9FA; font-family:inherit; }
+  td.l { text-align:left; font-family:inherit; }
+  .msg { font-size:14px; padding:10px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>この端末に残っているデータ（見るだけ）</h1>
+  <div class="sub">この端末のブラウザに保存されている案件と測定値を、クラウドと並べて表示します。このページは何も書き換えません。<br>測定値がクラウドより多い案件は赤で表示します。「コピー」で、その案件のデータをまとめてコピーできます（Claude に貼り付けて送ってください）。</div>
+</header>
+<main id="m"><div class="msg">読み込み中…</div></main>
+<script>
+const LS = "_projects";
+const m = document.getElementById("m");
+const el = (t, a, kids) => { const e = document.createElement(t); if (a) for (const k in a){ if (k === "text") e.textContent = a[k]; else if (k.startsWith("on")) e[k] = a[k]; else e.setAttribute(k, a[k]); } (kids || []).forEach(c => c && e.appendChild(c)); return e; };
+const filled = p => { let n = 0; const ms = (p && p.meas) || {}; Object.keys(ms).forEach(k => (Array.isArray(ms[k]) ? ms[k] : []).forEach(v => { if (v !== "" && v != null) n++; })); return n; };
+function fsVal(v){
+  if ("mapValue" in v){ const o = {}, f = v.mapValue.fields || {}; for (const k in f) o[k] = fsVal(f[k]); return o; }
+  if ("arrayValue" in v) return (v.arrayValue.values || []).map(fsVal);
+  if ("stringValue" in v) return v.stringValue;
+  if ("integerValue" in v) return Number(v.integerValue);
+  if ("doubleValue" in v) return Number(v.doubleValue);
+  if ("booleanValue" in v) return v.booleanValue;
+  return null;
+}
+async function cloud(){
+  const base = "https://firestore.googleapis.com/v1/projects/inspection-tool-f7c6e/databases/(default)/documents/projects?pageSize=300";
+  const out = []; let tok = "";
+  do { const r = await fetch(base + (tok ? "&pageToken=" + encodeURIComponent(tok) : "")); if (!r.ok) throw new Error("クラウド " + r.status);
+    const j = await r.json(); (j.documents || []).forEach(d => out.push(Object.assign({ id:d.name.split("/").pop() }, fsVal({ mapValue:d })))); tok = j.nextPageToken || ""; } while (tok);
+  return out;
+}
+const dt = t => { if (!t) return "—"; const d = new Date(t); return d.getFullYear() + "/" + (d.getMonth() + 1) + "/" + d.getDate() + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
+function table(p){
+  const dims = Array.isArray(p.dims) ? p.dims : [], ms = p.meas || {};
+  const R = Math.max(0, ...dims.map(d => ((ms[d.id] || []).length)));
+  const used = []; for (let i = 0; i < R; i++) if (dims.some(d => (ms[d.id] || [])[i] !== "" && (ms[d.id] || [])[i] != null)) used.push(i);
+  if (!used.length) return el("div", { class:"sub", text:"測定値はありません" });
+  return el("table", null, [
+    el("tr", null, [ el("th", { text:"寸法" }), el("th", { text:"公差" }) ].concat(used.map(i => el("th", { text:(i + 1) + "回目" })))),
+    ...dims.map(d => el("tr", null, [ el("td", { class:"l", text:(d.name || "") + (d.tClass ? " " + d.tClass : "") }), el("td", { text:(d.upper ?? "") + " / " + (d.lower ?? "") }) ]
+      .concat(used.map(i => el("td", { text:String((ms[d.id] || [])[i] ?? "") })))))
+  ]);
+}
+(async () => {
+  let local = [];
+  try { local = JSON.parse(localStorage.getItem(LS) || "[]"); } catch(e){ m.innerHTML = ""; m.appendChild(el("div", { class:"msg", text:"この端末のデータを読めませんでした: " + e.message })); return; }
+  let cl = null, cerr = "";
+  try { cl = await cloud(); } catch(e){ cerr = e.message; }
+  m.innerHTML = "";
+  const keys = []; for (let i = 0; i < localStorage.length; i++){ const k = localStorage.key(i); keys.push(k + "（" + Math.round((localStorage.getItem(k) || "").length / 1024) + "KB）"); }
+  m.appendChild(el("div", { class:"sub", text:"この端末の保存データ: " + (keys.join("、") || "なし") + (cerr ? "　／クラウドを読めませんでした: " + cerr : "") }));
+  if (!local.length){ m.appendChild(el("div", { class:"msg", text:"この端末には案件が保存されていません。" })); return; }
+  local.sort((a, b) => (filled(b) - (cl ? filled(cl.find(x => x.id === b.id)) : 0)) - (filled(a) - (cl ? filled(cl.find(x => x.id === a.id)) : 0)));
+  local.forEach(p => {
+    const c = cl ? cl.find(x => x.id === p.id) : null, nl = filled(p), nc = c ? filled(c) : null;
+    const more = nc == null ? nl > 0 : nl > nc;
+    const box = el("div");
+    m.appendChild(el("div", { class:"card" }, [
+      el("div", { class:"row" }, [
+        el("span", { class:"name", text:p.partName || "（品名なし）" }), el("span", { class:"no", text:p.drawingNo || "" }),
+        el("span", { class:"pill " + (more ? "more" : "same"), text:"この端末 " + nl + "件 ／ クラウド " + (nc == null ? "なし" : nc + "件") }),
+        el("span", { class:"sub", text:"この端末の最終保存 " + dt(p.updatedAt) + (c ? "　クラウド " + dt(c.updatedAt) : "") }),
+        el("button", { text:"中身を見る", onclick: () => { box.innerHTML = ""; box.appendChild(table(p)); } }),
+        el("button", { text:"コピー", onclick: async (e) => { const t = JSON.stringify({ recover:true, savedAt:p.updatedAt, project:p }); try { await navigator.clipboard.writeText(t); e.target.textContent = "コピーしました"; } catch(_){ const ta = el("textarea", { style:"width:100%;height:120px" }); ta.value = t; box.innerHTML = ""; box.appendChild(ta); ta.select(); e.target.textContent = "下の枠を全部選んでコピー"; } } })
+      ]),
+      box
+    ]));
+  });
+})();
+</script>
+</body>
+</html>
