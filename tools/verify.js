@@ -251,13 +251,17 @@ async function drawingTests(browser, html, errs) {
   const strip = p => JSON.stringify({ dims:p.dims, meas:p.meas, nc:p.nc, drawing:p.drawing });
   ok('R1 改訂データだけ取込 → 既存案件に保存・寸法/測定値/NC/図面はそのまま・案件増えない', after.length === nBefore && a1.rev && a1.rev.items.length === 3 && strip(a1) === strip(before), (a1.rev ? a1.rev.items.length : 'no rev') + ' / ' + after.length);
   let tx = await pg.evaluate(() => document.body.innerText);
-  ok('R2 測定タブ：変わった行に「改訂：旧 φ11」・下に削除分（径）とその他の変更', /改訂：旧 φ11/.test(tx) && /旧版（DT-1-00）から削除/.test(tx) && /φ9 削除/.test(tx) && /材質変更/.test(tx) && !/3 削除/.test(tx), tx.slice(0, 0));
+  const r2a = /改訂：旧 φ11/.test(tx) && !/φ9 削除/.test(tx) && !/材質変更/.test(tx);
+  await pg.click('button:text-is("寸法編集")'); await pg.waitForTimeout(300);
+  tx = await pg.evaluate(() => document.body.innerText);
+  ok('R2 測定タブ：変わった行に「改訂：旧 φ11」・削除分（径）とその他の変更は寸法編集を開いた時だけ下に出る（v2.22.1）', r2a && /改訂：旧 φ11/.test(tx) && /旧版（DT-1-00）から削除/.test(tx) && /φ9 削除/.test(tx) && /材質変更/.test(tx) && !/3 削除/.test(tx), tx.slice(0, 0));
+  await pg.click('button:text-is("編集を閉じる")'); await pg.waitForTimeout(300);
   await camTab(pg); await pg.waitForTimeout(300);
   tx = await pg.evaluate(() => document.body.innerText);
   ok('R3 NCタブ：形状・距離の行に印、下に削除分（距離）', /改訂：深さ変更/.test(tx) && /改訂：旧 5 0\/−0\.1（公差のみ）（推定）/.test(tx) && /3 削除/.test(tx) && !/φ9 削除/.test(tx));
   await pg.click('button:text-is("測定")'); await pg.waitForTimeout(300); await pg.click('.meas-drw-btn'); await pg.waitForTimeout(500);
   tx = await pg.evaluate(() => document.body.innerText);
-  ok('R4 測定タブで図面を出しても行の改訂の印・削除分はそのまま', /改訂：旧 φ11/.test(tx) && /φ9 削除/.test(tx) && /図面（Google Drive）/.test(tx));
+  ok('R4 測定タブで図面を出しても行の改訂の印はそのまま', /改訂：旧 φ11/.test(tx) && /図面（Google Drive）/.test(tx));
   await pg.click('.meas-drw-btn'); await pg.waitForTimeout(300);
   await impJ({ drawingNo:'DT-1', nc:j.nc });   // NC replaced → marks stay (matched by key)
   await camTab(pg); await pg.waitForTimeout(300);

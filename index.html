@@ -26,7 +26,7 @@ a{color:#0062CC;text-decoration:none}a:hover{color:#004A99}
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
 <script>
-const VER = "v2.22.0";
+const VER = "v2.22.1";
 
 const FB = {apiKey:"AIzaSyAvrk3u_b_TChw_FbSpXPOuIxk-_4Afnto",authDomain:"inspection-tool-f7c6e.firebaseapp.com",projectId:"inspection-tool-f7c6e",storageBucket:"inspection-tool-f7c6e.firebasestorage.app",messagingSenderId:"316259821956",appId:"1:316259821956:web:940bb39c64267a2fe015d1"};
 let db = null, useFB = false, inited = false, auth = null;
@@ -880,24 +880,23 @@ function renderMeas(body){
     P.drawing ? h("button", { class:"meas-drw-btn", style:"height:32px;padding:0 12px;border-radius:10px;font-size:13px;font-weight:600;" + (MEASDRW ? "border:1px solid #007AFF;background:#E1F0FF;color:#0062CC" : "border:1px solid #DADCE0;background:#FFF;color:#202124"),
       text: MEASDRW ? "図面を閉じる" : "図面", onclick: () => { MEASDRW = !MEASDRW; DRW.sel = null; renderProject(); } }) : null,
     h("button", { style:"height:32px;padding:0 12px;border-radius:10px;font-size:13px;font-weight:600;" + (EDIT ? "border:1px solid #007AFF;background:#E1F0FF;color:#0062CC" : "border:1px solid #DADCE0;background:#FFF;color:#202124"), text: EDIT ? "編集を閉じる" : "寸法編集",
-      onclick: () => { EDIT = !EDIT; renderProject(); } })
-  ]));
-
-  if (EDIT) body.appendChild(buildEditor());
-  const tbl = buildTable();
-  body.appendChild(tbl);
-  if (tbl.__fitHeader) tbl.__fitHeader();
-  const rb = revBox(["径"]); if (rb) body.appendChild(rb);
-  body.appendChild(h("div", { style:"flex-shrink:0;display:flex;gap:8px;justify-content:flex-end;padding-top:8px;flex-wrap:wrap" }, [
-    h("button", { style:"height:40px;padding:0 16px;border:1px solid #DADCE0;border-radius:12px;background:#FFF;font-size:13px;font-weight:600", text:"工具セッティングシート出力",
+      onclick: () => { EDIT = !EDIT; renderProject(); } }),
+    h("button", { style:"height:32px;padding:0 12px;border:1px solid #DADCE0;border-radius:10px;background:#FFF;color:#202124;font-size:13px;font-weight:600", text:"工具セッティングシート出力",
       onclick: () => { if (!P.dims.some(d => (d.type || "穴") === "穴")){ alert("穴の寸法がありません"); return; } downloadToolSheet(P); } }),
-    h("button", { style:"height:40px;padding:0 16px;border:1px solid #DADCE0;border-radius:12px;background:#FFF;color:#5F6368;font-size:13px;font-weight:600", text:"測定値をクリア",
+    h("button", { style:"height:32px;padding:0 12px;border:1px solid #DADCE0;border-radius:10px;background:#FFF;color:#5F6368;font-size:13px;font-weight:600", text:"測定値をクリア",
       onclick: () => {
         if (!confirm("測定値を全てクリアしますか")) return;
         P.dims.forEach(d => P.meas[d.id] = emptyRounds(P.rounds));
         P.serial = ""; save(); renderProject();
       } })
   ]));
+
+  if (EDIT) body.appendChild(buildEditor());
+  const tbl = buildTable();
+  body.appendChild(tbl);
+  if (tbl.__fitHeader) tbl.__fitHeader();
+  // the change notes take table rows on a tablet: shown only while 寸法編集 is open (v2.22.1)
+  if (EDIT){ const rb = revBox(["径"]); if (rb) body.appendChild(rb); }
 }
 
 const PIN = [
