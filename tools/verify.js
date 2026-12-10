@@ -409,7 +409,62 @@ async function cloudListTests(browser, html, errs) {
   await pg.goto(URL0); await pg.waitForTimeout(500);
   tx = await pg.evaluate(() => document.body.innerText);
   ok('L4 2回目以降の起動 → ログイン画面は出ない', !/ログインが必要です/.test(tx) && /クラウド案件/.test(tx));
+  // save safety (v2.22.0): any failed cloud save stays on screen, this device keeps the input, a newer copy on this device is offered on open
+  const txt = () => pg.evaluate(() => document.body.innerText);
+  const banner = () => pg.evaluate(() => { const b = document.getElementById('saveBanner'); return b ? b.style.background + '|' + b.textContent : ''; });
+  const cloudC2 = () => pg.evaluate(() => window.__fsStore.docs.find(d => d.id === 'c2'));
+  const localC2 = () => pg.evaluate(() => JSON.parse(localStorage.getItem('_projects') || '[]').find(d => d.id === 'c2'));
+  const setM = v => pg.evaluate(v => { const d = P.dims[0].id; P.meas[d] = P.meas[d] || []; P.meas[d][0] = v; save(); }, v);
+  const m0 = p => p && p.meas && Object.values(p.meas)[0] ? p.meas[p.dims[0].id][0] : undefined;
+  await pg.click('text=クラウド案件B'); await pg.waitForTimeout(400);
+  await pg.evaluate(() => { window.__setFail = { code:'unavailable', msg:'Failed to get document because the client is offline.' }; });
+  await setM('1.111'); await pg.waitForTimeout(800);
+  let bn = await banner(), lc2 = await localC2(), cc2 = await cloudC2();
+  ok('K1 クラウド保存が失敗（ログイン切れ以外）→ 赤い帯に理由・入力はこの端末に残る', /rgb\(179, 38, 30\)/.test(bn) && /unavailable/.test(bn) && m0(lc2) === '1.111' && m0(cc2) !== '1.111', bn + ' local=' + m0(lc2) + ' cloud=' + m0(cc2));
+  await pg.evaluate(() => { window.__setFail = null; });
+  await setM('1.112'); await pg.waitForTimeout(800);
+  bn = await banner(); cc2 = await cloudC2();
+  ok('K2 次の保存が成功 → 帯が消え、クラウドに入る', bn === '' && m0(cc2) === '1.112', bn + ' cloud=' + m0(cc2));
+  await pg.evaluate(() => { window.__setFail = { code:'permission-denied', msg:'Missing or insufficient permissions.' }; });
+  await setM('1.113'); await pg.waitForTimeout(800); bn = await banner();
+  ok('K3 権限エラー → 「ログインが切れています」', /ログインが切れています/.test(bn), bn);
+  await pg.evaluate(() => { window.__setFail = null; }); await setM('1.1135'); await pg.waitForTimeout(800);
+  await pg.evaluate(() => { window.__setHang = true; });
+  await setM('1.114'); await pg.waitForTimeout(800); const early = await banner(); lc2 = await localC2();
+  await pg.waitForTimeout(15500); bn = await banner();
+  ok('K4 クラウドの返事がない → 控えは先に残り、15秒で橙の帯「保存中…」', early === '' && m0(lc2) === '1.114' && /rgb\(176, 96, 0\)/.test(bn) && /保存中/.test(bn), 'early=' + early.slice(0, 30) + ' local=' + m0(lc2) + ' ' + bn.slice(0, 40));
+  // reload: the stub cloud starts again from the seed (c2 without the values) → this device is newer
+  await pg.goto(URL0); await pg.waitForSelector('text=クラウド案件B', { timeout:8000 }); await pg.click('text=クラウド案件B'); await pg.waitForTimeout(500);
+  tx = await txt();
+  ok('K5 開いたとき端末の方が新しい → 選ぶ画面（案件は開かない・件数と日時を表示）', /この端末にだけ残っているデータがあります/.test(tx) && /この端末\s*測定値 3件/.test(tx) && /測定値が違うところ：1か所/.test(tx) && !/測定値以外にも/.test(tx) && !(await pg.$('button:text-is("測定")')), tx.replace(/\s+/g, ' ').slice(0, 160));
+  await pg.click('button:text-is("この端末のデータでクラウドに戻す")'); await pg.waitForTimeout(200);
+  const armedTx = await txt(); cc2 = await cloudC2();
+  const notYet = m0(cc2) !== '1.114';
+  await pg.click('button:text-is("もう一度押すと戻します")'); await pg.waitForTimeout(800);
+  cc2 = await cloudC2(); tx = await txt(); const pm = await pg.evaluate(() => P.meas[P.dims[0].id][0]);
+  ok('K6 2回押し → クラウドに戻り、案件が開く（1回目では書かない）', notYet && /もう一度押すと戻します/.test(armedTx) && m0(cc2) === '1.114' && pm === '1.114' && !/この端末にだけ/.test(tx), 'cloud=' + m0(cc2) + ' P=' + pm);
+  // newer copy → keep the cloud
+  await pg.evaluate(() => { const l = JSON.parse(localStorage.getItem('_projects')); const p = l.find(d => d.id === 'c2'); p.meas[p.dims[0].id][0] = '9.999'; p.updatedAt = Date.now() + 99999; localStorage.setItem('_projects', JSON.stringify(l)); });
+  await pg.goto(URL0); await pg.waitForSelector('text=クラウド案件B', { timeout:8000 }); await pg.click('text=クラウド案件B'); await pg.waitForTimeout(500);
+  await pg.click('button:text-is("クラウドのままにする")'); await pg.waitForTimeout(200);
+  await pg.click('button:has-text("この端末のデータを捨てます")'); await pg.waitForTimeout(500);
+  lc2 = await localC2(); const pm2 = await pg.evaluate(() => P.meas[P.dims[0].id] ? P.meas[P.dims[0].id][0] : undefined); cc2 = await cloudC2();
+  ok('K7 「クラウドのままにする」2回押し → クラウドの内容で開き、端末の控えもクラウドに合わせる', m0(lc2) === m0(cc2) && pm2 === m0(cc2) && m0(lc2) !== '9.999', 'local=' + m0(lc2) + ' cloud=' + m0(cc2) + ' P=' + pm2);
+  // same content but newer time on this device → open directly
+  await pg.evaluate(() => { const l = JSON.parse(localStorage.getItem('_projects')); l.find(d => d.id === 'c2').updatedAt = Date.now() + 99999; localStorage.setItem('_projects', JSON.stringify(l)); });
+  await pg.goto(URL0); await pg.waitForSelector('text=クラウド案件B', { timeout:8000 }); await pg.click('text=クラウド案件B'); await pg.waitForTimeout(500);
+  tx = await txt();
+  ok('K8 時刻だけ新しく中身が同じ → 選ぶ画面は出さずに開く', !/この端末にだけ/.test(tx) && !!(await pg.$('button:text-is("測定")')));
   await ctx.close(); srv.close();
+  // real site (not localhost): cloud parts not loaded → stop instead of saving only on this device
+  const srv2 = http.createServer((q, r) => { r.writeHead(200, { 'content-type':'text/html; charset=utf-8' }); r.end(fs.readFileSync(path.resolve(html))); });
+  await new Promise(ok2 => srv2.listen(0, '127.0.0.2', ok2));
+  const ctx2 = await browser.newContext(); const pg2 = await ctx2.newPage(); pg2.on('pageerror', e => errs.push('offline: ' + e.message));
+  await pg2.route(/gstatic\.com/, r => r.abort());
+  await pg2.goto('http://127.0.0.2:' + srv2.address().port + '/index.html'); await pg2.waitForTimeout(800);
+  const t2 = await pg2.evaluate(() => document.body.innerText);
+  ok('K9 本番の場所でクラウド部品が読めない → 「クラウドにつながっていません」で止まる（ローカルで動かない）', /クラウドにつながっていません/.test(t2) && !/ローカル/.test(t2) && !/新規/.test(t2), t2.replace(/\s+/g, ' ').slice(0, 80));
+  await ctx2.close(); srv2.close();
   return R;
 }
 

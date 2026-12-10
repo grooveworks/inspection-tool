@@ -26,7 +26,7 @@ a{color:#0062CC;text-decoration:none}a:hover{color:#004A99}
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
 <script>
-const VER = "v2.21.0";
+const VER = "v2.22.0";
 
 const FB = {apiKey:"AIzaSyAvrk3u_b_TChw_FbSpXPOuIxk-_4Afnto",authDomain:"inspection-tool-f7c6e.firebaseapp.com",projectId:"inspection-tool-f7c6e",storageBucket:"inspection-tool-f7c6e.firebasestorage.app",messagingSenderId:"316259821956",appId:"1:316259821956:web:940bb39c64267a2fe015d1"};
 let db = null, useFB = false, inited = false, auth = null;
@@ -43,6 +43,19 @@ function initFB(){
   return useFB;
 }
 function isCloud(){ return useFB; }
+// "ローカル" (this device only) is for development; on the real site a missing cloud SDK stops the app instead of saving only here
+const LOCAL_OK = location.protocol === "file:" || /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+function renderOffline(){
+  const root = app(); root.innerHTML = "";
+  root.appendChild(h("div", { style:"min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px" }, [
+    h("div", { style:"background:#FFF;border:1px solid #DADCE0;border-radius:16px;padding:36px 40px;max-width:440px;width:100%;text-align:center" }, [
+      h("div", { style:"font-size:20px;font-weight:700;color:#B3261E", text:"クラウドにつながっていません" }),
+      h("div", { style:"margin-top:14px;font-size:15px;line-height:1.7;color:#3C4043", text:"このままでは保存がクラウドに届かないので止めています。電波を確認して、再読み込みしてください。" }),
+      h("button", { style:"margin-top:22px;height:48px;padding:0 28px;border:none;border-radius:12px;background:#007AFF;color:#FFF;font-size:16px;font-weight:700", text:"再読み込み", onclick: () => location.reload() }),
+      h("div", { style:"margin-top:16px;font-size:11px;color:#9AA0A6;" + MONO, text:VER })
+    ])
+  ]));
+}
 
 /* ── login (cloud mode only): once per device, kept by Firebase Auth ── */
 const okUser = u => !!u && String(u.email || "").toLowerCase() === "info-manager@groove-works.jp";
@@ -70,12 +83,33 @@ function renderLogin(msg){
     ])
   ]));
 }
-let saveErrShown = false;
-function saveFailed(e){
-  if (saveErrShown || !e || !/permission|PERMISSION/.test(String(e.code || e.message))) return;
-  saveErrShown = true;
-  document.body.appendChild(h("div", { style:"position:fixed;left:12px;right:12px;bottom:12px;z-index:50;background:#B3261E;color:#FFF;border-radius:12px;padding:12px 16px;font-size:14px;font-weight:700",
-    text:"保存できませんでした（ログインが切れています）。再読み込みしてログインしてください。" }));
+// cloud save status: the newest save of each project decides; any failure (not only login) and a save with no answer stay on screen
+const SAVE = { seq:{}, fail:{}, wait:{} };
+const SAVE_WAIT_MS = 15000;
+function saveErrText(e){
+  const t = String((e && (e.code || "")) + " " + (e && e.message || e));
+  return /permission|PERMISSION|unauthenticated/.test(t) ? "ログインが切れています" : t.trim();
+}
+function saveBanner(){
+  let b = document.getElementById("saveBanner");
+  const fails = Object.keys(SAVE.fail), waits = Object.keys(SAVE.wait);
+  if (!fails.length && !waits.length){ if (b) b.remove(); return; }
+  if (!b){ b = h("div", { id:"saveBanner", style:"position:fixed;left:12px;right:12px;bottom:12px;z-index:50;color:#FFF;border-radius:12px;padding:12px 16px;font-size:14px;font-weight:700;line-height:1.5" }); document.body.appendChild(b); }
+  b.style.background = fails.length ? "#B3261E" : "#B06000";
+  b.textContent = fails.length
+    ? "保存できませんでした（" + SAVE.fail[fails[0]] + "）。入力はこの端末に残っています。再読み込みしてください。"
+    : "保存中…クラウドから返事がありません。電波を確認してください（入力はこの端末に残っています）。";
+}
+async function cloudSave(p){
+  const id = p.id, n = SAVE.seq[id] = (SAVE.seq[id] || 0) + 1, data = JSON.parse(JSON.stringify(p));
+  const t = setTimeout(() => { if (SAVE.seq[id] === n){ SAVE.wait[id] = 1; saveBanner(); } }, SAVE_WAIT_MS);
+  let err = null;
+  try { await db.collection("projects").doc(id).set(data); } catch(e){ console.error(e); err = e; }
+  clearTimeout(t);
+  if (SAVE.seq[id] !== n) return;          // a newer save of this project decides
+  delete SAVE.wait[id];
+  if (err) SAVE.fail[id] = saveErrText(err); else delete SAVE.fail[id];
+  saveBanner();
 }
 
 const LS = "_projects";
@@ -124,11 +158,12 @@ const Store = {
   cachedList(){ return useFB ? lcList() : lsList(); },
   async saveProject(p){
     p.updatedAt = Date.now();
-    if (useFB) { try { await db.collection("projects").doc(p.id).set(JSON.parse(JSON.stringify(p))); } catch(e){ console.error(e); saveFailed(e); } }
+    // this device's copy first: it stays even if the cloud never answers
     const list = lsList(); const i = list.findIndex(x=>x.id===p.id);
     if (i>=0) list[i]=p; else list.unshift(p);
-    lsWrite(list);
+    try { lsWrite(list); } catch(e){ console.error(e); }
     lcEdit(l => [p].concat(l.filter(x => x.id !== p.id)));
+    if (useFB) await cloudSave(p);
   },
   async deleteProject(id){
     if (useFB) { try { await db.collection("projects").doc(id).delete(); } catch(e){ console.error(e); } }
@@ -721,10 +756,51 @@ async function renderList(){
   }
 }
 
+const fmtTime = t => { if (!t) return "—"; const d = new Date(t); return (d.getMonth() + 1) + "/" + d.getDate() + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
+const measCount = p => { let n = 0; const ms = (p && p.meas) || {}; Object.keys(ms).forEach(k => (Array.isArray(ms[k]) ? ms[k] : []).forEach(v => { if (v !== "" && v != null) n++; })); return n; };
+const measDiff = (a, b) => { let n = 0; const A = a.meas || {}, B = b.meas || {}; new Set(Object.keys(A).concat(Object.keys(B))).forEach(k => { const x = A[k] || [], y = B[k] || [];
+  for (let i = 0; i < Math.max(x.length, y.length); i++){ const u = x[i] == null ? "" : String(x[i]), v = y[i] == null ? "" : String(y[i]); if (u !== v) n++; } }); return n; };
+const sameProject = (a, b) => { const n = v => Array.isArray(v) ? v.map(n) : (v && typeof v === "object") ? Object.keys(v).sort().filter(k => k !== "updatedAt").reduce((o,k) => (o[k] = n(v[k]), o), {}) : v;
+  const c = x => normalizeProject(JSON.parse(JSON.stringify(x))); return JSON.stringify(n(c(a))) === JSON.stringify(n(c(b))); };
+// this device holds a newer copy than the cloud (its save never arrived) → show it and let the user choose before anything can overwrite it
+function renderLocalNewer(id, local, cloud){
+  const root = app(); root.innerHTML = "";
+  const msg = h("div", { style:"min-height:22px;margin-top:12px;font-size:14px;font-weight:700;color:#B3261E" });
+  const two = (label, again, run) => { let armed = false; const b = h("button", { style:"height:44px;padding:0 18px;border-radius:10px;font-size:15px;font-weight:700;" + (label.startsWith("この端末") ? "border:none;background:#B3261E;color:#FFF" : "border:1px solid #DADCE0;background:#FFF;color:#3C4043"), text:label,
+    onclick: async () => { if (!armed){ armed = true; b.textContent = again; return; } b.disabled = true; try { await run(); } catch(e){ msg.textContent = String(e && e.message || e); b.disabled = false; armed = false; b.textContent = label; } } }); return b; };
+  const row = (t, p) => h("div", { style:"display:flex;gap:12px;font-size:15px;padding:6px 0" }, [ h("div", { style:"width:90px;color:#5F6368", text:t }), h("div", { style:"font-weight:700", text:"測定値 " + measCount(p) + "件　（" + fmtTime(p.updatedAt) + " 保存）" }) ]);
+  root.appendChild(h("div", { style:"min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#F1F3F4" }, [
+    h("div", { style:"background:#FFF;border:1px solid #DADCE0;border-radius:16px;padding:28px 32px;max-width:560px;width:100%" }, [
+      h("div", { style:"font-size:13px;color:#5F6368", text:(local.partName || "") + "　" + (local.drawingNo || "") }),
+      h("div", { style:"margin-top:6px;font-size:19px;font-weight:700;color:#B3261E", text:"この端末にだけ残っているデータがあります" }),
+      h("div", { style:"margin-top:8px;font-size:14px;line-height:1.7;color:#3C4043", text:"この端末で保存した内容が、クラウドに届いていません。どちらを使うか選んでください。" }),
+      h("div", { style:"margin-top:12px" }, [ row("この端末", local), row("クラウド", cloud || {}),
+        h("div", { style:"font-size:14px;color:#3C4043;padding-top:4px", text:"測定値が違うところ：" + measDiff(local, cloud || {}) + "か所" + (sameProject(Object.assign({}, local, { meas:(cloud || {}).meas || {} }), cloud || {}) ? "" : "（測定値以外にも違いがあります）") }) ]),
+      h("div", { style:"margin-top:16px;display:flex;gap:10px;flex-wrap:wrap" }, [
+        two("この端末のデータでクラウドに戻す", "もう一度押すと戻します", async () => {
+          P = normalizeProject(JSON.parse(JSON.stringify(local))); await Store.saveProject(P);
+          if (SAVE.fail[id]) throw new Error("戻せませんでした（" + SAVE.fail[id] + "）。この端末のデータは残っています。");
+          showProject(id); }),
+        two("クラウドのままにする", "この端末のデータを捨てます。もう一度押す", async () => {
+          const l = lsList(), i = l.findIndex(x => x.id === id); if (i >= 0){ l[i] = JSON.parse(JSON.stringify(cloud)); lsWrite(l); }
+          P = normalizeProject(cloud); showProject(id); }),
+        h("button", { style:"height:44px;padding:0 18px;border:1px solid #DADCE0;border-radius:10px;background:#FFF;font-size:15px;color:#3C4043", text:"一覧に戻る", onclick: renderList })
+      ]),
+      msg
+    ])
+  ]));
+}
 async function openProject(id){
   const p = await Store.getProject(id);
   if (!p) return;
+  if (useFB){
+    const local = lsList().find(x => x.id === id);
+    if (local && (local.updatedAt || 0) > (p.updatedAt || 0) && !sameProject(local, p)) return renderLocalNewer(id, local, p);
+  }
   P = normalizeProject(p);
+  showProject(id);
+}
+function showProject(id){
   TAB = "meas"; EDIT = false; SHOWMERGE = false; SHOWNCIMP = false; MEASDRW = false; DRWSEL = {}; DRW.sel = null; DRW.msg = "";
   if (unsub){ unsub(); unsub = null; }
   unsub = Store.onProjectSync(id, data => {
@@ -1859,6 +1935,7 @@ function balloons(g, W, H, ms){
 
 initFB();
 (async () => {
+  if (!useFB && !LOCAL_OK) return renderOffline();
   if (useFB){
     if (!auth) return renderLogin("ログイン部品を読み込めませんでした。再読み込みしてください。");
     if (!okUser(await authReady())) return renderLogin("");
